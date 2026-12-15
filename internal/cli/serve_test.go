@@ -8,12 +8,14 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"os"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/abn/relay/internal/api"
+	"github.com/abn/relay/internal/config"
 )
 
 func TestServeFlags(t *testing.T) {
@@ -37,6 +39,71 @@ func TestServeFlags(t *testing.T) {
 	}
 	if noAuthFlag.DefValue != "false" {
 		t.Errorf("expected --no-auth default to be false, got %s", noAuthFlag.DefValue)
+	}
+}
+
+func TestTrustedProxySecretWarning(t *testing.T) {
+	cidrs := []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")}
+	cases := []struct {
+		name         string
+		cfg          *config.Config
+		wantWarning  bool
+		forbiddenLog string
+	}{
+		{
+			name:        "warns when cidrs are configured without a secret",
+			cfg:         &config.Config{TrustedProxyCIDRs: cidrs},
+			wantWarning: true,
+		},
+		{
+			name:         "does not warn when a secret is configured",
+			cfg:          &config.Config{TrustedProxyCIDRs: cidrs, TrustedProxySecret: "proxy-secret-value"},
+			wantWarning:  false,
+			forbiddenLog: "proxy-secret-value",
+		},
+		{
+			name:        "does not warn when proxy auth is not configured",
+			cfg:         &config.Config{},
+			wantWarning: false,
+		},
+		{
+			name:        "does not warn in no-auth mode without proxy cidrs",
+			cfg:         &config.Config{InternalSecret: "internal-secret-value"},
+			wantWarning: false,
+		},
+	}
+
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			logger := slog.New(slog.NewJSONHandler(&buf, nil))
+
+			warnTrustedProxyWithoutSecret(logger, tt.cfg)
+
+			logOut := buf.String()
+			if tt.forbiddenLog != "" && strings.Contains(logOut, tt.forbiddenLog) {
+				t.Errorf("log output must not contain the secret value: %s", logOut)
+			}
+			if !tt.wantWarning {
+				if logOut != "" {
+					t.Errorf("expected no warning, got: %s", logOut)
+				}
+				return
+			}
+			if !strings.Contains(logOut, `"level":"WARN"`) {
+				t.Errorf("expected WARN log, got: %s", logOut)
+			}
+			for _, want := range []string{
+				"trusted proxy authentication has no shared secret",
+				"assert identity headers",
+				"RELAY_TRUSTED_PROXY_SECRET",
+				"restrict the listener",
+			} {
+				if !strings.Contains(logOut, want) {
+					t.Errorf("expected warning to contain %q, got: %s", want, logOut)
+				}
+			}
+		})
 	}
 }
 

@@ -91,7 +91,7 @@ export RELAY_INTERNAL_SECRET="replace-with-a-strong-random-secret"
 Configuration contract:
 
 - `RELAY_TRUSTED_PROXY_CIDRS` is required to enable proxy authentication. Each entry is a single IP address or CIDR and must be valid. Relay checks the request's actual remote address (`r.RemoteAddr`) against these prefixes and never uses `X-Forwarded-For` for the trust decision.
-- `RELAY_TRUSTED_PROXY_SECRET` is optional. When set, trusted proxy requests must carry `X-Relay-Proxy-Secret` matching the configured value in constant time. Setting the secret without `RELAY_TRUSTED_PROXY_CIDRS` is rejected.
+- `RELAY_TRUSTED_PROXY_SECRET` is optional. When set, trusted proxy requests must carry `X-Relay-Proxy-Secret` matching the configured value in constant time. Setting the secret without `RELAY_TRUSTED_PROXY_CIDRS` is rejected. When `RELAY_TRUSTED_PROXY_CIDRS` is configured without the secret, Relay logs a startup warning because any source inside those prefixes can assert proxy identity headers.
 - Proxy authentication counts as authentication being enabled, so `RELAY_INTERNAL_SECRET` is required. `RELAY_OIDC_ISSUER` and `RELAY_OIDC_AUDIENCE` are not required for proxy-only deployments.
 - An explicit `Authorization` header or `?token=` query parameter always takes precedence over proxy headers, whether or not OIDC is configured. In a proxy-only deployment, a stray bearer or query token is treated as an explicit bearer credential and fails with 401 `OIDC validator not configured`; the proxy identity is not used.
 
