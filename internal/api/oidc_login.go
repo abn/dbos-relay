@@ -57,13 +57,29 @@ type statePayload struct {
 	ExpiresAt    int64  `json:"exp"`
 }
 
-func (s *Server) loginEnabled() bool {
+func (s *Server) browserLoginConfigured() bool {
 	return s != nil &&
 		s.browserLogin != nil &&
 		s.browserLogin.Provider != nil &&
 		s.browserLogin.ClientID != "" &&
 		s.browserLogin.PublicURL != "" &&
 		s.browserLogin.InternalSecret != ""
+}
+
+func (s *Server) loginEnabled() bool {
+	return s.browserLoginConfigured() && s.allowsAuthMethod(auth.AuthMethodSession)
+}
+
+func (s *Server) hasValidSessionCookie(r *http.Request) bool {
+	if !s.browserLoginConfigured() {
+		return false
+	}
+	cookie, err := r.Cookie(sessionCookieName)
+	if err != nil || cookie.Value == "" {
+		return false
+	}
+	_, ok := parseSessionCookieValue(cookie.Value, s.browserLogin.InternalSecret, time.Now())
+	return ok
 }
 
 func setAuthResponseHeaders(w http.ResponseWriter) {
@@ -84,11 +100,13 @@ func (s *Server) handleAuthStatus(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if s.trustedProxyRequest(r) {
-		if _, err := s.proxy.Authenticate(r); err == nil {
-			resp.Authenticated = true
-			resp.Method = auth.AuthMethodProxy
-			if s.proxyLogoutURL != "" {
-				resp.ProxyLogoutURL = s.proxyLogoutURL
+		if s.allowsAuthMethod(auth.AuthMethodProxy) {
+			if _, err := s.proxy.Authenticate(r); err == nil {
+				resp.Authenticated = true
+				resp.Method = auth.AuthMethodProxy
+				if s.proxyLogoutURL != "" {
+					resp.ProxyLogoutURL = s.proxyLogoutURL
+				}
 			}
 		}
 	} else if s.loginEnabled() {

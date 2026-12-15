@@ -183,7 +183,7 @@ func newServeCommand() *cobra.Command {
 			forwarder := router.NewForwarder([]byte(cfg.InternalSecret), nil)
 			r.SetForwarder(forwarder, haMgr.ID())
 
-			apiServer := api.NewServer(r, s.Queries(), logger)
+			apiServer := api.NewServer(r, s.Queries(), logger).WithAllowedAuthMethods(cfg.AllowedAuthMethods)
 			if !noAuth && cfg.AuthEnabled() {
 				var validator any
 				var bearerValidator *auth.OIDCValidator
