@@ -26,8 +26,14 @@ RETURNING *;
 
 -- name: ListAPIKeys :many
 SELECT * FROM api_keys
-WHERE organisation_id = $1
+WHERE organisation_id = $1 AND revoked_at IS NULL
 ORDER BY created_at DESC;
+
+-- name: HasAnyAPIKey :one
+SELECT EXISTS (
+    SELECT 1 FROM api_keys
+    WHERE organisation_id = $1
+);
 
 -- name: RevokeAPIKey :one
 UPDATE api_keys

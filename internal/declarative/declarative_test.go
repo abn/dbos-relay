@@ -10,6 +10,7 @@ import (
 
 	"github.com/abn/relay/internal/declarative"
 	"github.com/abn/relay/internal/store"
+	storegen "github.com/abn/relay/internal/store/gen"
 	"github.com/abn/relay/internal/testdb"
 )
 
@@ -357,5 +358,57 @@ func TestApply_TransactionalRollback_LiveDB(t *testing.T) {
 	apps, err := s.Queries().ListApplicationsByOrganisation(ctx, org.ID)
 	if err != nil || len(apps) != 2 {
 		t.Fatalf("expected 2 applications, got %d (err: %v)", len(apps), err)
+	}
+}
+
+func TestApplyDoesNotRemintAfterRevokedKey(t *testing.T) {
+	ctx := context.Background()
+	s, err := store.Open(ctx, "sqlite://:memory:")
+	if err != nil {
+		t.Fatalf("open sqlite store: %v", err)
+	}
+	t.Cleanup(func() { s.Close() })
+	if err := s.Migrate(ctx); err != nil {
+		t.Fatalf("migrate sqlite store: %v", err)
+	}
+
+	cfg := &declarative.Config{
+		Version:      "1",
+		Organisation: "revoked_key_org",
+		Applications: []declarative.Application{{Name: "order-service"}},
+	}
+	plan, err := declarative.Apply(ctx, s, cfg)
+	if err != nil {
+		t.Fatalf("first apply: %v", err)
+	}
+	if len(plan.GeneratedKeys) == 0 {
+		t.Fatal("expected fresh apply to create default API key")
+	}
+
+	org, err := s.Queries().GetOrganisationByName(ctx, cfg.Organisation)
+	if err != nil {
+		t.Fatalf("get org: %v", err)
+	}
+	keys, err := s.Queries().ListAPIKeys(ctx, org.ID)
+	if err != nil || len(keys) != 1 {
+		t.Fatalf("expected one active key, got %d (err: %v)", len(keys), err)
+	}
+	if _, err := s.Queries().RevokeAPIKey(ctx, storegen.RevokeAPIKeyParams{ID: keys[0].ID, OrganisationID: org.ID}); err != nil {
+		t.Fatalf("revoke key: %v", err)
+	}
+
+	plan, err = declarative.Apply(ctx, s, cfg)
+	if err != nil {
+		t.Fatalf("second apply: %v", err)
+	}
+	if len(plan.GeneratedKeys) != 0 {
+		t.Fatalf("expected no new key after revocation, generated %v", plan.GeneratedKeys)
+	}
+	keys, err = s.Queries().ListAPIKeys(ctx, org.ID)
+	if err != nil {
+		t.Fatalf("list keys: %v", err)
+	}
+	if len(keys) != 0 {
+		t.Fatalf("expected no active keys, got %+v", keys)
 	}
 }
