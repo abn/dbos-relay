@@ -880,6 +880,7 @@ func TestDeviceFlow_DomainClaimOrganizationMatching(t *testing.T) {
 	idp.approveDeviceCode(devResult.DeviceCode, map[string]any{
 		"sub":                "employee-99",
 		"email":              "dave@megacorp.internal",
+		"email_verified":     true,
 		"preferred_username": "dave",
 	})
 

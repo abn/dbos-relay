@@ -121,7 +121,7 @@ func (s *Server) handleGetCurrentUser(ctx context.Context, _ gen.GetCurrentUserR
 		}
 	}
 
-	primaryOrg, err := s.store.GetUserPrimaryOrganisation(ctx, user.ID)
+	primaryOrg, err := resolvePrimaryOrganisation(ctx, s.store, user)
 	orgName := primaryOrg.Name
 	roleName := primaryOrg.RoleName
 	if err != nil || orgName == "" {
@@ -789,20 +789,25 @@ func (s *Server) handleRequestDomainClaim(ctx context.Context, request gen.Reque
 		}, nil
 	}
 
-	if request.Body == nil || request.Body.Domain == "" {
+	rawDomain := ""
+	if request.Body != nil {
+		rawDomain = request.Body.Domain
+	}
+	domain, err := auth.NormalizeDomain(rawDomain)
+	if err != nil {
 		s.auditOperation(ctx, request.OrgName, "", auditOpDomainClaimCreate, auditStatusFailure, string(gen.AuditTargetTypeDomainClaim), domainForAudit(request.Body), nil)
 		return gen.RequestDomainClaimdefaultApplicationProblemPlusJSONResponse{
 			StatusCode: http.StatusBadRequest,
-			Body:       MakeErrorModel(http.StatusBadRequest, "Bad Request", "Domain is required"),
+			Body:       MakeErrorModel(http.StatusBadRequest, "Bad Request", err.Error()),
 		}, nil
 	}
 
 	dc, err := s.store.CreateDomainClaim(ctx, storegen.CreateDomainClaimParams{
 		OrganisationID: org.ID,
-		Domain:         request.Body.Domain,
+		Domain:         domain,
 	})
 	if err != nil {
-		s.auditOperation(ctx, request.OrgName, "", auditOpDomainClaimCreate, auditStatusFailure, string(gen.AuditTargetTypeDomainClaim), request.Body.Domain, nil)
+		s.auditOperation(ctx, request.OrgName, "", auditOpDomainClaimCreate, auditStatusFailure, string(gen.AuditTargetTypeDomainClaim), domain, nil)
 		return gen.RequestDomainClaimdefaultApplicationProblemPlusJSONResponse{
 			StatusCode: http.StatusBadRequest,
 			Body:       MakeErrorModel(http.StatusBadRequest, "Bad Request", err.Error()),
@@ -844,19 +849,27 @@ func (s *Server) handleReleaseDomainClaim(ctx context.Context, request gen.Relea
 		}, nil
 	}
 
-	_, err = s.store.DeleteDomainClaim(ctx, storegen.DeleteDomainClaimParams{
-		OrganisationID: org.ID,
-		Domain:         request.Domain,
-	})
+	domain, err := auth.NormalizeDomain(request.Domain)
 	if err != nil {
 		s.auditOperation(ctx, request.OrgName, "", auditOpDomainClaimDelete, auditStatusFailure, string(gen.AuditTargetTypeDomainClaim), request.Domain, nil)
+		return gen.ReleaseDomainClaimdefaultApplicationProblemPlusJSONResponse{
+			StatusCode: http.StatusBadRequest,
+			Body:       MakeErrorModel(http.StatusBadRequest, "Bad Request", err.Error()),
+		}, nil
+	}
+	_, err = s.store.DeleteDomainClaim(ctx, storegen.DeleteDomainClaimParams{
+		OrganisationID: org.ID,
+		Domain:         domain,
+	})
+	if err != nil {
+		s.auditOperation(ctx, request.OrgName, "", auditOpDomainClaimDelete, auditStatusFailure, string(gen.AuditTargetTypeDomainClaim), domain, nil)
 		return gen.ReleaseDomainClaimdefaultApplicationProblemPlusJSONResponse{
 			StatusCode: http.StatusInternalServerError,
 			Body:       MakeErrorModel(http.StatusInternalServerError, "Internal Server Error", err.Error()),
 		}, nil
 	}
 
-	s.auditOperation(ctx, request.OrgName, "", auditOpDomainClaimDelete, auditStatusSuccess, string(gen.AuditTargetTypeDomainClaim), request.Domain, nil)
+	s.auditOperation(ctx, request.OrgName, "", auditOpDomainClaimDelete, auditStatusSuccess, string(gen.AuditTargetTypeDomainClaim), domain, nil)
 
 	return gen.ReleaseDomainClaim204Response{}, nil
 }

@@ -354,6 +354,26 @@ func (q *Queries) GetUserPrimaryOrganisation(ctx context.Context, userID pgtype.
 	return i, err
 }
 
+const insertMemberIfAbsent = `-- name: InsertMemberIfAbsent :execrows
+INSERT INTO organisation_members (organisation_id, user_id, role_name)
+VALUES ($1, $2, $3)
+ON CONFLICT (organisation_id, user_id) DO NOTHING
+`
+
+type InsertMemberIfAbsentParams struct {
+	OrganisationID pgtype.UUID
+	UserID         pgtype.UUID
+	RoleName       string
+}
+
+func (q *Queries) InsertMemberIfAbsent(ctx context.Context, arg InsertMemberIfAbsentParams) (int64, error) {
+	result, err := q.db.Exec(ctx, insertMemberIfAbsent, arg.OrganisationID, arg.UserID, arg.RoleName)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const listAuditLogs = `-- name: ListAuditLogs :many
 SELECT id, organisation_id, user_id, username, action, details, created_at FROM audit_logs
 WHERE organisation_id = $1

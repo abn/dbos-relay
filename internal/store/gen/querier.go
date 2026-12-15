@@ -52,6 +52,7 @@ type Querier interface {
 	GetUserPrimaryOrganisation(ctx context.Context, userID pgtype.UUID) (GetUserPrimaryOrganisationRow, error)
 	HasAnyAPIKey(ctx context.Context, organisationID pgtype.UUID) (bool, error)
 	HeartbeatInstance(ctx context.Context, id pgtype.UUID) error
+	InsertMemberIfAbsent(ctx context.Context, arg InsertMemberIfAbsentParams) (int64, error)
 	ListAPIKeys(ctx context.Context, organisationID pgtype.UUID) ([]ApiKey, error)
 	ListAlertingRulesByApplication(ctx context.Context, applicationID pgtype.UUID) ([]AlertingRule, error)
 	ListAllApplications(ctx context.Context) ([]Application, error)

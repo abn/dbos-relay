@@ -206,9 +206,6 @@ func AuthMiddleware(server *Server) func(http.Handler) http.Handler {
 					username = claims.Subject
 				}
 
-				_, err = server.store.GetUserBySubject(r.Context(), claims.Subject)
-				isNewUser := err != nil
-
 				user, err := server.store.UpsertUser(r.Context(), storegen.UpsertUserParams{
 					Subject:  claims.Subject,
 					Username: username,
@@ -219,19 +216,10 @@ func AuthMiddleware(server *Server) func(http.Handler) http.Handler {
 					user, _ = server.store.GetUserBySubject(r.Context(), claims.Subject)
 				}
 
-				if isNewUser && claims.Email != "" && strings.Contains(claims.Email, "@") {
-					domain := strings.Split(claims.Email, "@")[1]
-					if dc, err := server.store.GetDomainClaim(r.Context(), domain); err == nil {
-						_, _ = server.store.UpsertMemberRole(r.Context(), storegen.UpsertMemberRoleParams{
-							OrganisationID: dc.OrganisationID,
-							UserID:         user.ID,
-							RoleName:       auth.RoleViewer,
-						})
-					}
-				}
+				enrolDomainClaim(r.Context(), server.store, user, claims)
 
 				var orgName, roleName string
-				primaryOrg, err := server.store.GetUserPrimaryOrganisation(r.Context(), user.ID)
+				primaryOrg, err := resolvePrimaryOrganisation(r.Context(), server.store, user)
 				if err != nil || primaryOrg.Name == "" {
 					pOrgName, err := resolvePersonalOrg(r.Context(), server.store, user)
 					if err == nil {
@@ -408,7 +396,7 @@ func AuthMiddleware(server *Server) func(http.Handler) http.Handler {
 				if !identity.IsAPIKey {
 					user, err := server.store.GetUserBySubject(r.Context(), identity.Subject)
 					if err == nil {
-						primaryOrg, err := server.store.GetUserPrimaryOrganisation(r.Context(), user.ID)
+						primaryOrg, err := resolvePrimaryOrganisation(r.Context(), server.store, user)
 						if err != nil || primaryOrg.Name == "" {
 							pOrgName, err := resolvePersonalOrg(r.Context(), server.store, user)
 							if err == nil {

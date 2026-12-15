@@ -1194,6 +1194,21 @@ func (q *sqliteQueries) UpsertMemberRole(ctx context.Context, arg gen.UpsertMemb
 	return om, nil
 }
 
+func (q *sqliteQueries) InsertMemberIfAbsent(ctx context.Context, arg gen.InsertMemberIfAbsentParams) (int64, error) {
+	id := uuidToText(pgtype.UUID{Valid: false})
+	res, err := q.db.ExecContext(ctx,
+		`INSERT INTO organisation_members (id, organisation_id, user_id, role_name)
+		 VALUES (?, ?, ?, ?)
+		 ON CONFLICT (organisation_id, user_id) DO NOTHING`,
+		id, uuidToText(arg.OrganisationID), uuidToText(arg.UserID), arg.RoleName,
+	)
+	if err != nil {
+		return 0, mapDBErr(err)
+	}
+	n, _ := res.RowsAffected()
+	return n, nil
+}
+
 func (q *sqliteQueries) RemoveMember(ctx context.Context, arg gen.RemoveMemberParams) (gen.OrganisationMember, error) {
 	row := q.db.QueryRowContext(ctx,
 		`DELETE FROM organisation_members WHERE organisation_id = ? AND user_id = ?
