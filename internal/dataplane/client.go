@@ -926,8 +926,24 @@ func deleteTerminalWorkflowsBefore(cli dbos.Client, cutoff time.Time, batchSize 
 	}
 }
 
+// activeTimeoutStatuses lists the statuses the global-timeout sweep cancels.
+// The documented retention semantics cancel incomplete workflows that
+// outlived their creation time; the sweep covers PENDING, ENQUEUED, DELAYED,
+// and SUSPENDED. The Python SDK's _cancel_timed_out_workflows covers
+// PENDING, ENQUEUED, and DELAYED; SUSPENDED is added to match the broader
+// documented semantics. The pinned Go client (v1.7.0) accepts SUSPENDED as
+// a WorkflowStatusType string even though it has no named constant.
+func activeTimeoutStatuses() []dbos.WorkflowStatusType {
+	return []dbos.WorkflowStatusType{
+		dbos.WorkflowStatusPending,
+		dbos.WorkflowStatusEnqueued,
+		dbos.WorkflowStatusDelayed,
+		dbos.WorkflowStatusType("SUSPENDED"),
+	}
+}
+
 func cancelActiveWorkflowsBefore(cli dbos.Client, cutoff time.Time, batchSize int) error {
-	for _, status := range []dbos.WorkflowStatusType{dbos.WorkflowStatusPending, dbos.WorkflowStatusEnqueued} {
+	for _, status := range activeTimeoutStatuses() {
 		for {
 			rows, err := cli.ListWorkflows(cli,
 				dbos.WithFilterStatus(status),
