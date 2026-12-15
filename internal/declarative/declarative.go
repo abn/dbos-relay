@@ -9,6 +9,7 @@ import (
 	"os"
 	"regexp"
 	"strings"
+	"unicode"
 
 	"github.com/jackc/pgx/v5"
 	"gopkg.in/yaml.v3"
@@ -25,9 +26,58 @@ var appNameRegex = regexp.MustCompile(`^[a-z0-9\-_]{3,256}$`)
 type Config struct {
 	Version      string               `yaml:"version"`
 	Organisation string               `yaml:"organisation,omitempty"`
+	DomainClaims []DomainClaim        `yaml:"domain_claims,omitempty"`
 	Applications []Application        `yaml:"applications,omitempty"`
 	AlertRules   []AlertRule          `yaml:"alert_rules,omitempty"`
 	DataPlanes   map[string]DataPlane `yaml:"data_plane,omitempty"`
+}
+
+// DomainClaim represents an organisation domain claim. It does not carry a
+// role: claim enrollment always assigns the viewer role.
+type DomainClaim struct {
+	Domain string `yaml:"domain"`
+}
+
+// NormalizeDomain trims and lowercases a domain claim and validates that it is
+// a bare domain name. CLI commands and manifests share this rule.
+func NormalizeDomain(raw string) (string, error) {
+	domain := strings.ToLower(strings.TrimSpace(raw))
+	if domain == "" {
+		return "", errors.New("domain is required")
+	}
+	if strings.IndexFunc(domain, unicode.IsSpace) >= 0 {
+		return "", fmt.Errorf("invalid domain %q: must not contain whitespace", raw)
+	}
+	if strings.Contains(domain, ":") {
+		return "", fmt.Errorf("invalid domain %q: must not include a scheme", raw)
+	}
+	if strings.ContainsAny(domain, "/\\") {
+		return "", fmt.Errorf("invalid domain %q: must not include a path", raw)
+	}
+	if strings.Contains(domain, "@") {
+		return "", fmt.Errorf("invalid domain %q: must not include '@'", raw)
+	}
+	if !strings.Contains(domain, ".") {
+		return "", fmt.Errorf("invalid domain %q: must contain a dot", raw)
+	}
+	return domain, nil
+}
+
+func normalizedDomainClaims(claims []DomainClaim) ([]string, error) {
+	seen := make(map[string]bool, len(claims))
+	domains := make([]string, 0, len(claims))
+	for _, claim := range claims {
+		domain, err := NormalizeDomain(claim.Domain)
+		if err != nil {
+			return nil, err
+		}
+		if seen[domain] {
+			return nil, fmt.Errorf("duplicate domain claim %q", domain)
+		}
+		seen[domain] = true
+		domains = append(domains, domain)
+	}
+	return domains, nil
 }
 
 // Application represents an application definition.
@@ -209,6 +259,9 @@ func Parse(data []byte) (*Config, error) {
 	if cfg.Organisation == "" {
 		cfg.Organisation = "default"
 	}
+	for i := range cfg.DomainClaims {
+		cfg.DomainClaims[i].Domain = strings.ToLower(strings.TrimSpace(cfg.DomainClaims[i].Domain))
+	}
 	return &cfg, nil
 }
 
@@ -232,6 +285,14 @@ func LoadFile(path string) (*Config, error) {
 func Validate(cfg *Config) error {
 	if cfg.Version != "1" && cfg.Version != "v1" {
 		return fmt.Errorf("unsupported configuration version %q, expected '1'", cfg.Version)
+	}
+
+	domains, err := normalizedDomainClaims(cfg.DomainClaims)
+	if err != nil {
+		return err
+	}
+	for i, domain := range domains {
+		cfg.DomainClaims[i].Domain = domain
 	}
 
 	appSet := make(map[string]bool)
@@ -281,6 +342,11 @@ func Validate(cfg *Config) error {
 // Diff compares the desired configuration with current database state.
 func Diff(ctx context.Context, s *store.Store, cfg *Config) (*Plan, error) {
 	var items []DiffItem
+
+	desiredDomains, err := normalizedDomainClaims(cfg.DomainClaims)
+	if err != nil {
+		return nil, err
+	}
 
 	orgName := cfg.Organisation
 	org, err := s.Queries().GetOrganisationByName(ctx, orgName)
@@ -384,6 +450,64 @@ func Diff(ctx context.Context, s *store.Store, cfg *Config) (*Plan, error) {
 		}
 	}
 
+	var existingClaims []gen.DomainClaim
+	if org.ID.Valid {
+		existingClaims, err = s.Queries().ListDomainClaims(ctx, org.ID)
+		if err != nil {
+			return nil, fmt.Errorf("listing domain claims: %w", err)
+		}
+	}
+	existingClaimDomains := make(map[string]bool, len(existingClaims))
+	for _, claim := range existingClaims {
+		existingClaimDomains[claim.Domain] = true
+	}
+	desiredDomainSet := make(map[string]bool, len(desiredDomains))
+	for _, domain := range desiredDomains {
+		desiredDomainSet[domain] = true
+		if existingClaimDomains[domain] {
+			items = append(items, DiffItem{
+				Action: ActionUnchanged,
+				Kind:   "DomainClaim",
+				Name:   domain,
+			})
+			continue
+		}
+		owner, err := s.Queries().GetDomainClaim(ctx, domain)
+		if err == nil {
+			if org.ID.Valid && owner.OrganisationID == org.ID {
+				items = append(items, DiffItem{
+					Action: ActionUnchanged,
+					Kind:   "DomainClaim",
+					Name:   domain,
+				})
+				continue
+			}
+			return nil, fmt.Errorf("domain %q is already claimed by another organisation", domain)
+		}
+		if !errors.Is(err, pgx.ErrNoRows) {
+			return nil, fmt.Errorf("checking domain claim %s: %w", domain, err)
+		}
+		detail := ""
+		if !org.ID.Valid {
+			detail = "organisation not yet created"
+		}
+		items = append(items, DiffItem{
+			Action:  ActionCreate,
+			Kind:    "DomainClaim",
+			Name:    domain,
+			Details: detail,
+		})
+	}
+	for _, claim := range existingClaims {
+		if !desiredDomainSet[claim.Domain] {
+			items = append(items, DiffItem{
+				Action: ActionDelete,
+				Kind:   "DomainClaim",
+				Name:   claim.Domain,
+			})
+		}
+	}
+
 	for appName, dp := range cfg.DataPlanes {
 		mode := dp.Mode
 		if mode == "" {
@@ -409,7 +533,12 @@ func Apply(ctx context.Context, s *store.Store, cfg *Config) (*Plan, error) {
 	var items []DiffItem
 	generatedKeys := make(map[string]string)
 
-	err := s.InTx(ctx, func(tx gen.Querier) error {
+	desiredDomains, err := normalizedDomainClaims(cfg.DomainClaims)
+	if err != nil {
+		return nil, err
+	}
+
+	err = s.InTx(ctx, func(tx gen.Querier) error {
 		orgName := cfg.Organisation
 		org, err := tx.GetOrganisationByName(ctx, orgName)
 		if err != nil {
@@ -543,6 +672,69 @@ func Apply(ctx context.Context, s *store.Store, cfg *Config) (*Plan, error) {
 					Name:   fmt.Sprintf("%s/%s", rule.App, rule.RuleType),
 				})
 			}
+		}
+
+		existingClaims, err := tx.ListDomainClaims(ctx, org.ID)
+		if err != nil {
+			return fmt.Errorf("listing domain claims: %w", err)
+		}
+		existingClaimDomains := make(map[string]bool, len(existingClaims))
+		for _, claim := range existingClaims {
+			existingClaimDomains[claim.Domain] = true
+		}
+		desiredDomainSet := make(map[string]bool, len(desiredDomains))
+		for _, domain := range desiredDomains {
+			desiredDomainSet[domain] = true
+			if existingClaimDomains[domain] {
+				items = append(items, DiffItem{
+					Action: ActionUnchanged,
+					Kind:   "DomainClaim",
+					Name:   domain,
+				})
+				continue
+			}
+			owner, err := tx.GetDomainClaim(ctx, domain)
+			if err == nil {
+				if owner.OrganisationID == org.ID {
+					items = append(items, DiffItem{
+						Action: ActionUnchanged,
+						Kind:   "DomainClaim",
+						Name:   domain,
+					})
+					continue
+				}
+				return fmt.Errorf("domain %q is already claimed by another organisation", domain)
+			}
+			if !errors.Is(err, pgx.ErrNoRows) {
+				return fmt.Errorf("checking domain claim %s: %w", domain, err)
+			}
+			if _, err := tx.CreateDomainClaim(ctx, gen.CreateDomainClaimParams{
+				OrganisationID: org.ID,
+				Domain:         domain,
+			}); err != nil {
+				return fmt.Errorf("creating domain claim %s: %w", domain, err)
+			}
+			items = append(items, DiffItem{
+				Action: ActionCreate,
+				Kind:   "DomainClaim",
+				Name:   domain,
+			})
+		}
+		for _, claim := range existingClaims {
+			if desiredDomainSet[claim.Domain] {
+				continue
+			}
+			if _, err := tx.DeleteDomainClaim(ctx, gen.DeleteDomainClaimParams{
+				OrganisationID: org.ID,
+				Domain:         claim.Domain,
+			}); err != nil {
+				return fmt.Errorf("deleting domain claim %s: %w", claim.Domain, err)
+			}
+			items = append(items, DiffItem{
+				Action: ActionDelete,
+				Kind:   "DomainClaim",
+				Name:   claim.Domain,
+			})
 		}
 
 		for appName, dp := range cfg.DataPlanes {

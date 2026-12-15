@@ -243,6 +243,234 @@ func TestDiffAndApply_LiveDB(t *testing.T) {
 	}
 }
 
+func TestDomainClaims_ParseAndValidate(t *testing.T) {
+	yaml := `version: "1"
+organisation: "example"
+domain_claims:
+  - domain: "  Example.ORG  "
+  - domain: "Sub.Example.org"`
+
+	cfg, err := declarative.Parse([]byte(yaml))
+	if err != nil {
+		t.Fatalf("Parse failed: %v", err)
+	}
+	if err := declarative.Validate(cfg); err != nil {
+		t.Fatalf("Validate failed: %v", err)
+	}
+	if len(cfg.DomainClaims) != 2 {
+		t.Fatalf("expected 2 domain claims, got %d", len(cfg.DomainClaims))
+	}
+	if cfg.DomainClaims[0].Domain != "example.org" {
+		t.Errorf("expected normalized domain example.org, got %q", cfg.DomainClaims[0].Domain)
+	}
+	if cfg.DomainClaims[1].Domain != "sub.example.org" {
+		t.Errorf("expected normalized domain sub.example.org, got %q", cfg.DomainClaims[1].Domain)
+	}
+}
+
+func TestDomainClaims_ValidationErrors(t *testing.T) {
+	cases := []struct {
+		name    string
+		domain  string
+		second  string
+		wantErr string
+	}{
+		{name: "empty", domain: "", wantErr: "domain is required"},
+		{name: "whitespace", domain: "exa mple.org", wantErr: "whitespace"},
+		{name: "scheme", domain: "https://example.org", wantErr: "scheme"},
+		{name: "path", domain: "example.org/login", wantErr: "path"},
+		{name: "at sign", domain: "user@example.org", wantErr: "@"},
+		{name: "no dot", domain: "localhost", wantErr: "dot"},
+		{name: "duplicate", domain: "example.org", second: "example.org", wantErr: "duplicate domain claim"},
+		{name: "duplicate normalized", domain: "Example.org", second: " example.ORG ", wantErr: "duplicate domain claim"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := &declarative.Config{
+				Version:      "1",
+				Organisation: "example",
+				DomainClaims: []declarative.DomainClaim{{Domain: tc.domain}},
+			}
+			if tc.second != "" {
+				cfg.DomainClaims = append(cfg.DomainClaims, declarative.DomainClaim{Domain: tc.second})
+			}
+			err := declarative.Validate(cfg)
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("expected error containing %q, got %v", tc.wantErr, err)
+			}
+		})
+	}
+}
+
+func findDiffItem(items []declarative.DiffItem, kind, name string) (declarative.DiffItem, bool) {
+	for _, item := range items {
+		if item.Kind == kind && item.Name == name {
+			return item, true
+		}
+	}
+	return declarative.DiffItem{}, false
+}
+
+func TestDomainClaims_DiffAndApply_LiveDB(t *testing.T) {
+	url, err := testdb.URL("declarative")
+	if err != nil {
+		t.Fatalf("deriving test database url: %v", err)
+	}
+	if url == "" {
+		t.Skip("RELAY_TEST_DATABASE_URL is not set")
+	}
+
+	ctx := context.Background()
+	s, err := store.Open(ctx, url)
+	if err != nil {
+		t.Fatalf("opening test store: %v", err)
+	}
+	defer s.Close()
+
+	if err := s.Migrate(ctx); err != nil {
+		t.Fatalf("migrating store: %v", err)
+	}
+	defer func() {
+		_ = s.Truncate(context.Background())
+	}()
+
+	cfg := &declarative.Config{
+		Version:      "1",
+		Organisation: "claimorg",
+		DomainClaims: []declarative.DomainClaim{
+			{Domain: "example.org"},
+			{Domain: "  Second.Example.org  "},
+		},
+	}
+
+	diffPlan, err := declarative.Diff(ctx, s, cfg)
+	if err != nil {
+		t.Fatalf("Diff failed: %v", err)
+	}
+	item, ok := findDiffItem(diffPlan.Items, "DomainClaim", "example.org")
+	if !ok || item.Action != declarative.ActionCreate {
+		t.Fatalf("expected CREATE DomainClaim example.org when org is missing, got %+v", diffPlan.Items)
+	}
+	if !strings.Contains(item.Details, "organisation not yet created") {
+		t.Fatalf("expected missing-org detail, got %q", item.Details)
+	}
+	item, ok = findDiffItem(diffPlan.Items, "DomainClaim", "second.example.org")
+	if !ok || item.Action != declarative.ActionCreate {
+		t.Fatalf("expected normalized CREATE DomainClaim second.example.org, got %+v", diffPlan.Items)
+	}
+
+	applyPlan, err := declarative.Apply(ctx, s, cfg)
+	if err != nil {
+		t.Fatalf("Apply failed: %v", err)
+	}
+	for _, domain := range []string{"example.org", "second.example.org"} {
+		item, ok = findDiffItem(applyPlan.Items, "DomainClaim", domain)
+		if !ok || item.Action != declarative.ActionCreate {
+			t.Fatalf("expected CREATE DomainClaim %s, got %+v", domain, applyPlan.Items)
+		}
+	}
+
+	org, err := s.Queries().GetOrganisationByName(ctx, "claimorg")
+	if err != nil {
+		t.Fatalf("GetOrganisationByName: %v", err)
+	}
+	claims, err := s.Queries().ListDomainClaims(ctx, org.ID)
+	if err != nil || len(claims) != 2 {
+		t.Fatalf("expected 2 stored domain claims, got %d (err: %v)", len(claims), err)
+	}
+
+	unchangedDiff, err := declarative.Diff(ctx, s, cfg)
+	if err != nil {
+		t.Fatalf("second Diff failed: %v", err)
+	}
+	for _, domain := range []string{"example.org", "second.example.org"} {
+		item, ok = findDiffItem(unchangedDiff.Items, "DomainClaim", domain)
+		if !ok || item.Action != declarative.ActionUnchanged {
+			t.Fatalf("expected UNCHANGED DomainClaim %s, got %+v", domain, unchangedDiff.Items)
+		}
+	}
+
+	trimmed := &declarative.Config{
+		Version:      "1",
+		Organisation: "claimorg",
+		DomainClaims: []declarative.DomainClaim{{Domain: "example.org"}},
+	}
+	deleteDiff, err := declarative.Diff(ctx, s, trimmed)
+	if err != nil {
+		t.Fatalf("delete Diff failed: %v", err)
+	}
+	item, ok = findDiffItem(deleteDiff.Items, "DomainClaim", "second.example.org")
+	if !ok || item.Action != declarative.ActionDelete {
+		t.Fatalf("expected DELETE DomainClaim second.example.org, got %+v", deleteDiff.Items)
+	}
+	item, ok = findDiffItem(deleteDiff.Items, "DomainClaim", "example.org")
+	if !ok || item.Action != declarative.ActionUnchanged {
+		t.Fatalf("expected UNCHANGED DomainClaim example.org, got %+v", deleteDiff.Items)
+	}
+
+	deletePlan, err := declarative.Apply(ctx, s, trimmed)
+	if err != nil {
+		t.Fatalf("delete Apply failed: %v", err)
+	}
+	item, ok = findDiffItem(deletePlan.Items, "DomainClaim", "second.example.org")
+	if !ok || item.Action != declarative.ActionDelete {
+		t.Fatalf("expected DELETE DomainClaim second.example.org from Apply, got %+v", deletePlan.Items)
+	}
+	claims, err = s.Queries().ListDomainClaims(ctx, org.ID)
+	if err != nil || len(claims) != 1 || claims[0].Domain != "example.org" {
+		t.Fatalf("expected only example.org to remain, got %+v (err: %v)", claims, err)
+	}
+
+	conflictCfg := &declarative.Config{
+		Version:      "1",
+		Organisation: "conflicttorg",
+		DomainClaims: []declarative.DomainClaim{
+			{Domain: "new.example.org"},
+			{Domain: "example.org"},
+		},
+	}
+	if _, err := declarative.Diff(ctx, s, conflictCfg); err == nil || !strings.Contains(err.Error(), "already claimed by another organisation") {
+		t.Fatalf("expected conflict error from Diff, got %v", err)
+	}
+	if _, err := declarative.Apply(ctx, s, conflictCfg); err == nil || !strings.Contains(err.Error(), "already claimed by another organisation") {
+		t.Fatalf("expected conflict error from Apply, got %v", err)
+	}
+	if _, err := s.Queries().GetOrganisationByName(ctx, "conflicttorg"); !errors.Is(err, pgx.ErrNoRows) {
+		t.Fatalf("expected failed Apply to roll back organisation creation, got err: %v", err)
+	}
+	if _, err := s.Queries().GetDomainClaim(ctx, "new.example.org"); !errors.Is(err, pgx.ErrNoRows) {
+		t.Fatalf("expected failed Apply to roll back earlier claim creation, got err: %v", err)
+	}
+	owner, err := s.Queries().GetDomainClaim(ctx, "example.org")
+	if err != nil {
+		t.Fatalf("GetDomainClaim example.org: %v", err)
+	}
+	if owner.OrganisationID != org.ID {
+		t.Fatalf("expected example.org to remain owned by claimorg")
+	}
+
+	emptyCfg := &declarative.Config{
+		Version:      "1",
+		Organisation: "claimorg",
+	}
+	emptyDiff, err := declarative.Diff(ctx, s, emptyCfg)
+	if err != nil {
+		t.Fatalf("empty Diff failed: %v", err)
+	}
+	item, ok = findDiffItem(emptyDiff.Items, "DomainClaim", "example.org")
+	if !ok || item.Action != declarative.ActionDelete {
+		t.Fatalf("expected DELETE DomainClaim example.org for empty desired state, got %+v", emptyDiff.Items)
+	}
+	if _, err := declarative.Apply(ctx, s, emptyCfg); err != nil {
+		t.Fatalf("empty Apply failed: %v", err)
+	}
+	claims, err = s.Queries().ListDomainClaims(ctx, org.ID)
+	if err != nil || len(claims) != 0 {
+		t.Fatalf("expected no domain claims after empty apply, got %d (err: %v)", len(claims), err)
+	}
+}
+
 func TestValidate_AlertRuleTypes_OpenAPISpecParity(t *testing.T) {
 	validTypes := []string{"WorkflowFailure", "SlowQueue", "UnresponsiveApplication"}
 	for _, rt := range validTypes {

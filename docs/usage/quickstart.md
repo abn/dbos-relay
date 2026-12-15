@@ -214,7 +214,30 @@ commands. Profiles live under your OS configuration directory
 (`~/.config/dbos/` on Linux); point `XDG_CONFIG_HOME` elsewhere to keep
 test logins isolated. `dbosctl logout` discards the stored token.
 
-## 10. Error responses
+## 10. Provisioning identity without an identity provider
+
+You can bootstrap organisation domain claims and member roles directly against
+the database, using the same flags as `relay apikey create` (`--database-url`,
+`--embedded`, or `RELAY_DATABASE_URL`):
+
+```bash
+# Claim a domain; creates the organisation if it does not exist
+./bin/relay domain-claim add --embedded --org example --domain example.org
+
+# Inspect or release a claim
+./bin/relay domain-claim list --embedded --org example
+./bin/relay domain-claim remove --embedded --org example --domain example.org
+
+# Grant or update a role for an existing user
+./bin/relay member grant --embedded --org example --user alice --role admin
+```
+
+Domain input is trimmed and lowercased using the same rules as the declarative
+manifest. `member grant` fails if the organisation, user, or role does not
+exist. See [Declarative operations](declarative.md) for provisioning the same
+claims through `relay.yaml`.
+
+## 11. Error responses
 
 All API errors return RFC 9457 Problem Details (`application/problem+json`):
 
@@ -227,7 +250,7 @@ All API errors return RFC 9457 Problem Details (`application/problem+json`):
 }
 ```
 
-## 11. Upgrades and rollback
+## 12. Upgrades and rollback
 
 When upgrading Relay:
 - Schema migrations are additive and applied automatically by `relay serve` or explicitly with `relay migrate`.
