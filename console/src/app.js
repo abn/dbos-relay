@@ -11,6 +11,8 @@ class DashboardApp {
     this.client = new ApiClient("", this.apiKey);
     this.loginEnabled = false;
     this.authenticated = false;
+    this.authMethod = "none";
+    this.proxyLogoutUrl = null;
     this.currentRoute = "fleet";
     this.orgName = localStorage.getItem("relay_selected_org") || "default";
     this.organizations = [];
@@ -93,9 +95,17 @@ class DashboardApp {
       const status = await this.client.getAuthStatus();
       this.loginEnabled = Boolean(status && status.loginEnabled);
       this.authenticated = Boolean(status && status.authenticated);
+      this.authMethod = status && (status.method === "proxy" || status.method === "session")
+        ? status.method
+        : "none";
+      this.proxyLogoutUrl = status && typeof status.proxyLogoutUrl === "string" && status.proxyLogoutUrl
+        ? status.proxyLogoutUrl
+        : null;
     } catch {
       this.loginEnabled = false;
       this.authenticated = false;
+      this.authMethod = "none";
+      this.proxyLogoutUrl = null;
     }
   }
 
@@ -111,6 +121,18 @@ class DashboardApp {
   }
 
   async signOut() {
+    if (this.authMethod === "proxy") {
+      this.setApiKey(null);
+      this.authenticated = false;
+      const logoutUrl = this.proxyLogoutUrl;
+      this.closeModal();
+      if (logoutUrl) {
+        window.location.assign(logoutUrl);
+      } else {
+        this.render();
+      }
+      return;
+    }
     try {
       await this.client.logout();
     } catch {
@@ -223,7 +245,7 @@ class DashboardApp {
           <p style="margin-bottom: 12px; color: var(--muted);">
             This Relay instance requires authentication to ${escapeHtml(actionName)}.
           </p>
-          ${this.loginEnabled ? `
+          ${this.loginEnabled && this.authMethod !== "proxy" ? `
             <div style="margin-bottom: 16px;">
               <a class="btn btn-sm btn-primary" href="${escapeHtml(this.getLoginUrl())}">Sign in with SSO</a>
             </div>
@@ -329,7 +351,7 @@ class DashboardApp {
             </button>
           </div>
           <div class="modal-body">
-            ${this.loginEnabled ? `
+            ${this.loginEnabled && this.authMethod !== "proxy" ? `
               <div style="margin-bottom: 16px;">
                 <a class="btn btn-sm btn-primary" href="${escapeHtml(this.getLoginUrl())}">Sign in with SSO</a>
               </div>
@@ -720,6 +742,7 @@ class DashboardApp {
 
   renderTopHeader() {
     const hasAuth = Boolean(this.apiKey) || this.authenticated;
+    const isProxyAuth = this.authMethod === "proxy";
     return `
       <header class="top-header">
         <div class="header-left">
@@ -768,7 +791,11 @@ class DashboardApp {
             <span>Refresh</span>
             <span class="hotkey-badge">R</span>
           </button>
-          ${hasAuth ? `
+          ${isProxyAuth ? (
+            this.proxyLogoutUrl ? `
+              <a class="btn btn-xs btn-secondary" href="${escapeHtml(this.proxyLogoutUrl)}" data-action="signOut" title="Sign out">Sign out</a>
+            ` : ""
+          ) : hasAuth ? `
             <button class="btn btn-xs btn-secondary" type="button" data-action="signOut" title="Sign out">Sign out</button>
           ` : `
             <button class="btn btn-xs btn-primary" type="button" data-action="openSignIn" title="Sign in">Sign in</button>
@@ -3629,7 +3656,10 @@ document.addEventListener("click", (e) => {
   else if (target.dataset.action === "toggleSidebarFold") window.app.toggleSidebarFold();
   else if (target.dataset.action === "executePendingConfirm") window.app.executePendingConfirm();
   else if (target.dataset.action === "openSignIn") window.app.openSignInModal();
-  else if (target.dataset.action === "signOut") window.app.signOut();
+  else if (target.dataset.action === "signOut") {
+    e.preventDefault();
+    window.app.signOut();
+  }
   else if (target.dataset.action === "submitModalSignIn") {
     const input = document.getElementById("modal-auth-key-input");
     window.app.submitSignIn(input ? input.value.trim() : "");

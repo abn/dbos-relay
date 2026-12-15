@@ -181,6 +181,8 @@ func TestDashboardBundleIncludesBrowserLogin(t *testing.T) {
 		"loginEnabled",
 		"getAuthStatus",
 		"same-origin",
+		"authMethod",
+		"proxyLogoutUrl",
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("expected the dashboard bundle to contain browser login marker %q", want)
