@@ -1,5 +1,6 @@
 ---
 type: HowTo
+order: 10
 ---
 
 # Conformance testing

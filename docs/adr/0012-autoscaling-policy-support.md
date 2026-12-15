@@ -2,6 +2,7 @@
 type: Decision
 title: ADR 0012 - Autoscaling policy support
 description: Lift the v1 autoscaling non-goal and implement Conductor autoscaling policies and recommendations via executor dispatch.
+order: 12
 status: accepted
 ---
 

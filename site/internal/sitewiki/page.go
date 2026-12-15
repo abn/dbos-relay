@@ -278,7 +278,7 @@ func (r *Renderer) sidebarHTML(activeSection, activeSlug string) string {
 		isOpen := ""
 		if sec.ID != "" && sec.ID == activeSection {
 			isOpen = " open"
-		} else if sec.ID == "" && activeSection == "" && activeSlug != "index" && activeSlug != "" {
+		} else if sec.ID == "" && (activeSection == "" || activeSection == "logs") && activeSlug != "index" && activeSlug != "" {
 			isOpen = " open"
 		}
 
@@ -295,7 +295,7 @@ func (r *Renderer) sidebarHTML(activeSection, activeSlug string) string {
 		b.WriteString(`<ul>`)
 		for _, page := range childPages {
 			active := ""
-			if page.Slug == activeSlug {
+			if page.Slug == activeSlug || (activeSection == "logs" && page.Slug == "log") {
 				active = ` class="active"`
 			}
 			href := "/wiki/" + page.Slug + ".html"
@@ -313,10 +313,16 @@ func (r *Renderer) sidebarHTML(activeSection, activeSlug string) string {
 
 func (r *Renderer) breadcrumbHTML(p Page) string {
 	parts := []string{`<a href="/wiki/">Docs</a>`}
+	sectionTitle := ""
 	if p.Section != "" {
 		for _, s := range r.sections {
 			if s.ID == p.Section {
-				parts = append(parts, fmt.Sprintf(`<a href="/wiki/%s/index.html">%s</a>`, s.ID, template.HTMLEscapeString(s.Title)))
+				href := fmt.Sprintf("/wiki/%s/index.html", s.ID)
+				if s.ID == "logs" {
+					href = "/wiki/log.html"
+				}
+				sectionTitle = s.Title
+				parts = append(parts, fmt.Sprintf(`<a href="%s">%s</a>`, href, template.HTMLEscapeString(s.Title)))
 				break
 			}
 		}
@@ -325,7 +331,9 @@ func (r *Renderer) breadcrumbHTML(p Page) string {
 	if title == "" {
 		title = p.Slug
 	}
-	parts = append(parts, fmt.Sprintf(`<span class="crumb-cur">%s</span>`, template.HTMLEscapeString(title)))
+	if title != sectionTitle {
+		parts = append(parts, fmt.Sprintf(`<span class="crumb-cur">%s</span>`, template.HTMLEscapeString(title)))
+	}
 	return strings.Join(parts, `<span class="crumb-sep">/</span>`)
 }
 

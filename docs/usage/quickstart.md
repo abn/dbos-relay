@@ -1,5 +1,6 @@
 ---
 type: HowTo
+order: 1
 ---
 
 # Quickstart

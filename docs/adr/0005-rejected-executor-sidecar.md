@@ -2,6 +2,7 @@
 type: Decision
 title: ADR 0005 - Reject standalone executor-impersonating sidecar
 description: Reject running a standalone sidecar that poses as an executor to serve read queries.
+order: 5
 status: rejected
 ---
 

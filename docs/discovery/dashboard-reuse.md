@@ -2,6 +2,7 @@
 type: Decision
 title: Dashboard component reuse evaluation
 description: Technical evaluation and Go or No-Go decision on consuming the @dbos-argus/ui component package for the Relay dashboard.
+order: 5
 status: decided
 ---
 

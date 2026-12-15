@@ -2,6 +2,7 @@
 type: Guide
 title: Maintainer guide
 description: The review gate, ground truth, and keeping the wiki honest.
+order: 3
 status: draft
 ---
 

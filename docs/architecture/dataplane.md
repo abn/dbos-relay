@@ -2,6 +2,7 @@
 type: Reference
 title: Data-plane access via SDK client
 description: Direct mode through the official MIT Go SDK client and the application system database.
+order: 3
 status: stable
 ---
 

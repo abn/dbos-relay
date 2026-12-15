@@ -2,6 +2,7 @@
 type: Decision
 title: ADR 0013 - Out-of-line workflow payloads in the data plane
 description: Keep the Go SDK data-plane client at v1.3.0 and record out-of-line payload reads as a capability gap.
+order: 13
 status: accepted
 ---
 

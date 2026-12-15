@@ -2,6 +2,7 @@
 type: Reference
 title: Permission model and API key format
 description: Specification of permissions, roles, API key format, scoping, and no-auth mode behaviour.
+order: 3
 status: draft
 ---
 

@@ -2,6 +2,7 @@
 type: Decision
 title: ADR 0016 - Relay-owned API contract and capability intake
 description: Make Relay's own API and architecture authoritative, with upstream releases treated as capability inputs rather than a parity contract.
+order: 16
 status: accepted
 ---
 

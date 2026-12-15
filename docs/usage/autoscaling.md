@@ -2,6 +2,7 @@
 type: Guide
 title: Autoscaling
 description: Queue-driven executor recommendations for external scalers.
+order: 8
 status: draft
 ---
 

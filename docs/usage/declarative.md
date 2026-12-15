@@ -2,6 +2,7 @@
 type: HowTo
 title: Declarative operations
 description: Fleet configuration using relay.yaml, relay diff, and relay apply.
+order: 4
 status: draft
 ---
 

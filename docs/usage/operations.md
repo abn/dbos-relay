@@ -2,6 +2,7 @@
 type: Guide
 title: Operations and migrations
 description: Operational procedures for Relay schema migrations, rolling upgrades, and rollbacks.
+order: 5
 status: stable
 ---
 

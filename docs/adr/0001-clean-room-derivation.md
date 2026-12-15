@@ -2,6 +2,7 @@
 type: Decision
 title: ADR 0001 - Clean-room derivation from permitted sources
 description: Build only from public, permissively licensed sources, and never from the proprietary implementation.
+order: 1
 status: stable
 ---
 

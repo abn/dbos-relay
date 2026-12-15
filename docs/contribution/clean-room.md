@@ -2,6 +2,7 @@
 type: Reference
 title: Clean-room rules
 description: The permitted and forbidden sources for anything that reaches Relay.
+order: 2
 status: stable
 ---
 

@@ -2,6 +2,7 @@
 type: HowTo
 title: Doctor preflight
 description: Run read-only migration and production readiness checks before and after a Relay deployment.
+order: 6
 status: draft
 ---
 

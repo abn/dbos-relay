@@ -2,6 +2,7 @@
 type: Guide
 title: Workflow retention
 description: Configuring workflow history retention and global timeouts.
+order: 7
 status: draft
 ---
 

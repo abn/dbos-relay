@@ -1,6 +1,7 @@
 ---
 title: Conductor Protocol (WebSocket)
 type: Reference
+order: 1
 ---
 # Conductor Protocol (WebSocket)
 

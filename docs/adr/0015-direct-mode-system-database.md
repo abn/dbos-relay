@@ -2,6 +2,7 @@
 type: Decision
 title: ADR 0015 - Direct mode through the system database
 description: Make the MIT external client a first-class control-plane integration, with explicit safety and liveness boundaries.
+order: 15
 status: accepted
 ---
 

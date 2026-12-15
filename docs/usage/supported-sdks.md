@@ -2,6 +2,7 @@
 type: Reference
 title: Supported SDKs
 description: The Attached mode ceiling, the Direct mode schema window, and the checks for each.
+order: 11
 status: draft
 ---
 

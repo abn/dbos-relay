@@ -1,8 +1,8 @@
-# Change log
+# Documentation log
 
-Changes to this documentation bundle: pages added, deprecated, or restructured. Not a
-software changelog. Each change is one page under `logs/`, grouped by month. This page
-links each month and is not rebuilt for every entry.
+Changes to this documentation bundle: pages added, deprecated, or restructured. This is
+not the software [Changelog](changelog.md). Each change is one page under `logs/`,
+grouped by month. This page links each month and is not rebuilt for every entry.
 
 ## 2026-12-01
 

@@ -2,6 +2,7 @@
 type: Decision
 title: ADR 0004 - Optional data-plane access via SDK client
 description: Permit optional data-plane reads and mutations through the supported SDK client library.
+order: 4
 status: stable
 ---
 
