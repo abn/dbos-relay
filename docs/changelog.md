@@ -1,5 +1,24 @@
 # Changelog
 
+## [0.9.0](https://github.com/abn/dbos-relay/compare/v0.8.0...v0.9.0) (2026-12-15)
+
+
+### Features
+
+* **api:** report trusted proxy auth in status ([d8b0103](https://github.com/abn/dbos-relay/commit/d8b01035120d13b8470051af3511d16316c5a8c6))
+* **config:** add proxy logout URL setting ([7826702](https://github.com/abn/dbos-relay/commit/782670289c45e5568dd5b933ea8e63ffee34e2d2))
+* **console:** use gateway logout for proxy sessions ([c15b135](https://github.com/abn/dbos-relay/commit/c15b135267b69ccd855ced4dab41cd7fc37099ce))
+* log auth method and subject per request ([059f1f4](https://github.com/abn/dbos-relay/commit/059f1f43e0ef1698419db2e4a859b6aa8a4e00da))
+
+
+### Bug Fixes
+
+* **api:** share trusted proxy request check ([ab9f8c4](https://github.com/abn/dbos-relay/commit/ab9f8c4021d35f9dcd0de50772353841aa99e595))
+* **console:** harden proxy sign-out ([e3fb90d](https://github.com/abn/dbos-relay/commit/e3fb90dd4cfa957e23625c0ca5575ffd51c5e755))
+* fail startup on declarative config errors ([312ea92](https://github.com/abn/dbos-relay/commit/312ea921f24fe5e5a6cbad15a4d002c7abb9946c))
+* **site:** render nested log pages ([fe3b01d](https://github.com/abn/dbos-relay/commit/fe3b01d590991801de5294a31afef7a0391cd9de))
+* warn when proxy auth lacks a secret ([7e09ac9](https://github.com/abn/dbos-relay/commit/7e09ac9e41de8e03386dd8be0330b238c7e476de))
+
 ## [0.8.0](https://github.com/abn/dbos-relay/compare/v0.7.0...v0.8.0) (2026-12-15)
 
 
