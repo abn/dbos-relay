@@ -446,6 +446,40 @@ func TestGatewayAuth_NewUserInvalidUsernameRejected(t *testing.T) {
 	}
 }
 
+func TestGatewayAuth_StatusReportsProxyAuthenticationWithoutProvisioning(t *testing.T) {
+	store := newMemoryStore()
+	proxy := auth.NewProxyAuthenticator(
+		[]netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")},
+		"expected-proxy-secret",
+	)
+	handler := setupGatewayHandler(store, nil, proxy)
+
+	rec := gatewayRequest(handler, http.MethodGet, "/auth/status", "10.1.2.3:54321", map[string]string{
+		auth.HeaderProxySecret:            "expected-proxy-secret",
+		auth.HeaderProxyUser:              "proxy-status-sub",
+		auth.HeaderProxyEmail:             "status@example.org",
+		auth.HeaderProxyPreferredUsername: "statususer",
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200: %s", rec.Code, rec.Body.String())
+	}
+	var status struct {
+		LoginEnabled   bool   `json:"loginEnabled"`
+		Authenticated  bool   `json:"authenticated"`
+		Method         string `json:"method"`
+		ProxyLogoutURL string `json:"proxyLogoutUrl"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &status); err != nil {
+		t.Fatalf("decode auth status: %v", err)
+	}
+	if status.LoginEnabled || !status.Authenticated || status.Method != "proxy" {
+		t.Fatalf("status = %+v, want loginEnabled false authenticated true method proxy", status)
+	}
+	if _, err := store.GetUserBySubject(context.Background(), "proxy-status-sub"); err == nil {
+		t.Fatal("/auth/status provisioned a trusted proxy user")
+	}
+}
+
 func TestGatewayAuth_HeadersCannotBypassOrgMembership(t *testing.T) {
 	store := newMemoryStore()
 	ctx := context.Background()

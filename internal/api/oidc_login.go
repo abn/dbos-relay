@@ -74,14 +74,32 @@ func setAuthResponseHeaders(w http.ResponseWriter) {
 func (s *Server) handleAuthStatus(w http.ResponseWriter, r *http.Request) {
 	setAuthResponseHeaders(w)
 	resp := struct {
-		LoginEnabled  bool `json:"loginEnabled"`
-		Authenticated bool `json:"authenticated"`
-	}{LoginEnabled: s.loginEnabled()}
+		LoginEnabled   bool            `json:"loginEnabled"`
+		Authenticated  bool            `json:"authenticated"`
+		Method         auth.AuthMethod `json:"method"`
+		ProxyLogoutURL string          `json:"proxyLogoutUrl,omitempty"`
+	}{
+		LoginEnabled: s.loginEnabled(),
+		Method:       auth.AuthMethodNone,
+	}
 
-	if resp.LoginEnabled {
+	useProxy := s.proxy != nil &&
+		s.proxy.Enabled() &&
+		s.proxy.TrustedRemote(r.RemoteAddr) &&
+		requestHasProxyHeaders(r)
+	if useProxy {
+		if _, err := s.proxy.Authenticate(r); err == nil {
+			resp.Authenticated = true
+			resp.Method = auth.AuthMethodProxy
+			if s.proxyLogoutURL != "" {
+				resp.ProxyLogoutURL = s.proxyLogoutURL
+			}
+		}
+	} else if s.loginEnabled() {
 		if c, err := r.Cookie(sessionCookieName); err == nil {
 			if _, ok := parseSessionCookieValue(c.Value, s.browserLogin.InternalSecret, time.Now()); ok {
 				resp.Authenticated = true
+				resp.Method = auth.AuthMethodSession
 			}
 		}
 	}
