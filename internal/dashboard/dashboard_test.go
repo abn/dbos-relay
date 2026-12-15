@@ -137,6 +137,29 @@ func TestDashboardBundleIncludesEventTools(t *testing.T) {
 	}
 }
 
+func TestDashboardBundleLabelsOpaquePayloads(t *testing.T) {
+	handler := dashboard.Handler(nil)
+	jsPath := fingerprintedAsset(t, handler, "js")
+
+	req := httptest.NewRequest(http.MethodGet, jsPath, nil)
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected %s status 200, got %d", jsPath, w.Code)
+	}
+
+	body := w.Body.String()
+	for _, want := range []string{
+		"Python pickle",
+		"Show raw payload",
+		"Relay does not deserialize Python pickle payloads",
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("expected the dashboard bundle to contain %q", want)
+		}
+	}
+}
+
 func TestMissingAssetReturns404(t *testing.T) {
 	handler := dashboard.Handler(nil)
 
