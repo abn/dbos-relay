@@ -33,8 +33,8 @@ covered by the client's migration tolerance rather than a separate test cell.
 **Who is not affected**
 
 - Attached deployments on Go `v1.6.0` and below, Python `3.2.0` and below,
-  TypeScript `5.2.11` and below, and Java `1.2.0` without a `data_plane` entry.
-  Their executor protocol path and application configuration are unchanged.
+  TypeScript `5.2.11` and below, and Java `1.2.0` and below without a `data_plane`
+  entry. Their executor protocol path and application configuration are unchanged.
 - Deployments that do not use `data_plane`.
 
 **Upgrade steps**

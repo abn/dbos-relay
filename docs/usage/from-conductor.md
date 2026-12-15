@@ -42,7 +42,7 @@ The SDK version and the application's system database schema decide the path.
 | Go `v1.6.0` and below | Attached | Conductor URL and key |
 | Python `3.2.0` and below | Attached | Conductor URL and key |
 | TypeScript `5.2.11` and below | Attached | Conductor URL and key |
-| Java `1.2.0` | Attached | Conductor URL and key |
+| Java `1.2.0` and below | Attached | Conductor URL and key |
 | Go `v1.7.0` or `v1.8.0`, schema 123 through 125 | Direct | Relay `data_plane` connection; probe for automatic recovery |
 | Python `3.3.0` or `3.4.0`, schema 123 through 125 | Direct | Relay `data_plane` connection; probe for automatic recovery |
 | TypeScript `5.3.0` or `5.4.0`, schema 123 through 125 | Direct | Relay `data_plane` connection; probe for automatic recovery |
@@ -53,7 +53,8 @@ A schema below 123 is not supported in Direct mode; use Attached mode if the
 SDK still contains the public connector. No post-split release below the schema
 floor exists today.
 
-Java `1.2.0` uses Attached mode. Attached recovery is verified against schema
+Java `1.2.0` is the last Attached release; `1.3.0` moved the Conductor client
+to `dev.dbos:transact-enterprise`. Attached recovery is verified against schema
 114: after the active executor is killed, Relay marks it dead and a surviving
 executor recovers the workflow exactly once. Use the Attached cutover checks
 before moving a Java service.

@@ -118,3 +118,10 @@ live executor telemetry. It is no longer the only road.
 3. **Do nothing and wait for upstream.** Rejected. The split has shipped. A
    plan that waits leaves the applications that have already moved without a
    supported path.
+
+## Addendum (2026-12-15)
+
+Java split on 2026-11-12 with `1.3.0`, which moved the Conductor client to
+`dev.dbos:transact-enterprise` and removed the public protocol package. Java
+`1.4.0` migrates to schema 130. The Java Attached ceiling is therefore `1.2.0`,
+as recorded in [Supported SDKs](../usage/supported-sdks.md).

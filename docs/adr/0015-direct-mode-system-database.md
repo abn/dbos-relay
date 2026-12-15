@@ -255,3 +255,9 @@ in CI.
   lists end at 123 and 125 respectively.
 - `dbos-inc/dbos-transact-java` `1.2.0`: `MINIMUM_SYSDB_VERSION` is 111 and the
   migration list ends at 114. The Conductor tree is still public.
+
+## Addendum (2026-12-15)
+
+Java split on 2026-11-12 with `1.3.0` and `1.4.0` migrates to schema 130. Java
+`1.2.0` remains the Attached ceiling; Direct mode does not claim the post-split
+Java releases. See [Supported SDKs](../usage/supported-sdks.md).
