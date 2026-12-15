@@ -83,11 +83,7 @@ func (s *Server) handleAuthStatus(w http.ResponseWriter, r *http.Request) {
 		Method:       auth.AuthMethodNone,
 	}
 
-	useProxy := s.proxy != nil &&
-		s.proxy.Enabled() &&
-		s.proxy.TrustedRemote(r.RemoteAddr) &&
-		requestHasProxyHeaders(r)
-	if useProxy {
+	if s.trustedProxyRequest(r) {
 		if _, err := s.proxy.Authenticate(r); err == nil {
 			resp.Authenticated = true
 			resp.Method = auth.AuthMethodProxy

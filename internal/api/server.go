@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"log/slog"
+	"net/http"
 	"sync"
 
 	"github.com/abn/relay/internal/api/gen"
@@ -121,6 +122,20 @@ func (s *Server) WithProxyAuth(proxy *auth.ProxyAuthenticator) *Server {
 func (s *Server) WithProxyLogoutURL(rawURL string) *Server {
 	s.proxyLogoutURL = rawURL
 	return s
+}
+
+// trustedProxyRequest reports whether a request should be evaluated as a
+// trusted reverse-proxy identity request. Explicit bearer credentials take
+// precedence over proxy headers.
+func (s *Server) trustedProxyRequest(r *http.Request) bool {
+	if r.Header.Get("Authorization") != "" || r.URL.Query().Get("token") != "" {
+		return false
+	}
+	return s != nil &&
+		s.proxy != nil &&
+		s.proxy.Enabled() &&
+		s.proxy.TrustedRemote(r.RemoteAddr) &&
+		requestHasProxyHeaders(r)
 }
 
 // WithBrowserLogin enables Relay-native OIDC browser login.

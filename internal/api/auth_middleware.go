@@ -122,12 +122,7 @@ func AuthMiddleware(server *Server) func(http.Handler) http.Handler {
 			authenticatedBySession := false
 			var authMethod auth.AuthMethod
 			if authHeader == "" {
-				useProxy := server.proxy != nil &&
-					server.proxy.Enabled() &&
-					server.proxy.TrustedRemote(r.RemoteAddr) &&
-					requestHasProxyHeaders(r)
-
-				if useProxy {
+				if server.trustedProxyRequest(r) {
 					claims, err := server.proxy.Authenticate(r)
 					if err != nil {
 						detail := "Authorization header required"
