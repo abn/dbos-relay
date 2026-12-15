@@ -115,6 +115,20 @@ Gateway obligations:
 > [!WARNING]
 > Do not expose Relay directly to clients when proxy authentication is enabled. Restrict the Relay listener with network policy or a firewall so only the configured proxy addresses can connect, and keep the trusted CIDR list limited to those proxies. A direct network path bypasses the gateway's header stripping, email verification, and access controls.
 
+### Container networks and NAT
+
+Container runtime and cluster networking can change the source address Relay sees. Rootless Podman, Docker's userland proxy, and Kubernetes SNAT can make client connections appear from a container, NAT, or proxy address rather than the gateway address an operator expects. `RELAY_TRUSTED_PROXY_CIDRS` must contain only the proxy addresses that actually reach Relay. Do not widen it to a shared pod or node network unless every address in that range is a trusted gateway, because any host in the range can send proxy headers. Set `RELAY_TRUSTED_PROXY_SECRET` as well so an adjacent source on the same network cannot spoof the trusted proxy headers.
+
+### Verify what Relay sees
+
+Each `http request` access log line records the address Relay used for the trust decision and the resolved authentication path:
+
+- `remote_addr` is the request's actual source address, matching the address checked against `RELAY_TRUSTED_PROXY_CIDRS`.
+- `auth_method` is `bearer`, `api_key`, `proxy`, `session`, `local`, or `none`.
+- `subject` is the authenticated subject, or empty when the request has no authenticated identity.
+
+Send a test request through the gateway and inspect the matching `http request` log entry. Confirm that `remote_addr` is the address of the proxy that should reach Relay, that `auth_method` matches the expected path (`proxy` for trusted proxy headers, `bearer` for OIDC tokens, `api_key` for API keys, or `session` for browser sessions), and that `subject` matches the identity the gateway asserted. If a request expected to authenticate through the gateway logs `auth_method` `none` or a `remote_addr` outside `RELAY_TRUSTED_PROXY_CIDRS`, Relay did not accept the proxy identity; check the gateway source address, listener routing, and forwarded headers.
+
 ## Peer forwarding across Relay instances
 
 In multi-instance deployments, Relay instances forward requests across instances when an application executor is connected to a peer.

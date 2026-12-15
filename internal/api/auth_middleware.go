@@ -100,6 +100,7 @@ func AuthMiddleware(server *Server) func(http.Handler) http.Handler {
 					OrgName:  "local",
 					Role:     auth.RoleAdmin,
 				})
+				auth.RecordRequestAuth(ctx, auth.AuthMethodLocal, "local")
 				next.ServeHTTP(w, r.WithContext(ctx))
 				return
 			}
@@ -119,6 +120,7 @@ func AuthMiddleware(server *Server) func(http.Handler) http.Handler {
 
 			var identity *auth.UserIdentity
 			authenticatedBySession := false
+			var authMethod auth.AuthMethod
 			if authHeader == "" {
 				useProxy := server.proxy != nil &&
 					server.proxy.Enabled() &&
@@ -160,9 +162,11 @@ func AuthMiddleware(server *Server) func(http.Handler) http.Handler {
 						})
 						return
 					}
+					authMethod = auth.AuthMethodProxy
 				} else if sessionIdentity, ok := server.authenticateSession(r); ok {
 					identity = sessionIdentity
 					authenticatedBySession = true
+					authMethod = auth.AuthMethodSession
 				} else {
 					problem.Write(w, &problem.Problem{
 						Type:   "about:blank",
@@ -221,6 +225,7 @@ func AuthMiddleware(server *Server) func(http.Handler) http.Handler {
 						ApplicationNames: keyRec.ApplicationNames,
 						Permissions:      keyRec.Permissions,
 					}
+					authMethod = auth.AuthMethodAPIKey
 				} else {
 					// OIDC JWT path
 					val, ok := server.validator.(auth.Validator)
@@ -255,7 +260,12 @@ func AuthMiddleware(server *Server) func(http.Handler) http.Handler {
 						})
 						return
 					}
+					authMethod = auth.AuthMethodBearer
 				}
+			}
+
+			if identity != nil {
+				auth.RecordRequestAuth(r.Context(), authMethod, identity.Subject)
 			}
 
 			if authenticatedBySession && requiresOriginCheck(r.Method) &&

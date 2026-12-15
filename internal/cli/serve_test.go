@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"io"
 	"log/slog"
 	"net/http"
@@ -11,6 +12,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/abn/relay/internal/api"
 )
 
 func TestServeFlags(t *testing.T) {
@@ -87,6 +90,129 @@ func TestLoggingMiddleware(t *testing.T) {
 			t.Errorf("expected log to contain inbound request id, got: %s", logOut)
 		}
 	})
+}
+
+func decodeRequestLog(t *testing.T, buf *bytes.Buffer) map[string]any {
+	t.Helper()
+	var entry map[string]any
+	if err := json.Unmarshal(bytes.TrimSpace(buf.Bytes()), &entry); err != nil {
+		t.Fatalf("decode request log: %v: %s", err, buf.String())
+	}
+	return entry
+}
+
+func TestLoggingMiddlewareAuthFields(t *testing.T) {
+	srvNoAuth := api.NewServer(nil, nil, nil).WithAuth(false, nil)
+	srvAuth := api.NewServer(nil, nil, nil).WithAuth(true, nil)
+
+	cases := []struct {
+		name        string
+		server      *api.Server
+		path        string
+		remoteAddr  string
+		wantStatus  int
+		wantMethod  string
+		wantSubject string
+	}{
+		{
+			name:        "no auth middleware records none",
+			path:        "/test/path",
+			remoteAddr:  "203.0.113.9:4567",
+			wantStatus:  http.StatusNoContent,
+			wantMethod:  "none",
+			wantSubject: "",
+		},
+		{
+			name:        "public route records none",
+			server:      srvAuth,
+			path:        "/healthz",
+			remoteAddr:  "198.51.100.4:443",
+			wantStatus:  http.StatusNoContent,
+			wantMethod:  "none",
+			wantSubject: "",
+		},
+		{
+			name:        "unauthenticated request records none",
+			server:      srvAuth,
+			path:        "/v2/users/me",
+			remoteAddr:  "198.51.100.5:443",
+			wantStatus:  http.StatusUnauthorized,
+			wantMethod:  "none",
+			wantSubject: "",
+		},
+		{
+			name:        "no-auth local identity records local",
+			server:      srvNoAuth,
+			path:        "/v2/users/me",
+			remoteAddr:  "192.0.2.10:9000",
+			wantStatus:  http.StatusNoContent,
+			wantMethod:  "local",
+			wantSubject: "local",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			logger := slog.New(slog.NewJSONHandler(&buf, nil))
+			next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(http.StatusNoContent)
+			})
+			inner := http.Handler(next)
+			if tc.server != nil {
+				inner = api.AuthMiddleware(tc.server)(next)
+			}
+			handler := loggingMiddleware(logger, inner)
+
+			req := httptest.NewRequest(http.MethodGet, tc.path, nil)
+			req.RemoteAddr = tc.remoteAddr
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, req)
+
+			if rec.Code != tc.wantStatus {
+				t.Fatalf("status = %d, want %d: %s", rec.Code, tc.wantStatus, rec.Body.String())
+			}
+			entry := decodeRequestLog(t, &buf)
+			if got := entry["remote_addr"]; got != tc.remoteAddr {
+				t.Errorf("remote_addr = %v, want %q", got, tc.remoteAddr)
+			}
+			if got := entry["auth_method"]; got != tc.wantMethod {
+				t.Errorf("auth_method = %v, want %q", got, tc.wantMethod)
+			}
+			if got := entry["subject"]; got != tc.wantSubject {
+				t.Errorf("subject = %v, want %q", got, tc.wantSubject)
+			}
+		})
+	}
+}
+
+func TestLoggingMiddlewareRedactsPathAndOmitsCredentials(t *testing.T) {
+	var buf bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&buf, nil))
+	handler := loggingMiddleware(logger, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusSwitchingProtocols)
+	}))
+
+	req := httptest.NewRequest(http.MethodGet, "/websocket/my-app/super-secret-executor-key?token=query-secret", nil)
+	req.RemoteAddr = "203.0.113.7:1234"
+	req.Header.Set("Authorization", "Bearer header-secret")
+	req.Header.Set("Cookie", "relay_session=cookie-secret")
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+
+	out := buf.String()
+	for _, secret := range []string{"super-secret-executor-key", "query-secret", "header-secret", "cookie-secret"} {
+		if strings.Contains(out, secret) {
+			t.Errorf("log output leaked credential %q: %s", secret, out)
+		}
+	}
+	entry := decodeRequestLog(t, &buf)
+	if got := entry["path"]; got != "/websocket/my-app/[REDACTED]" {
+		t.Errorf("path = %v, want redacted websocket path", got)
+	}
+	if got := entry["remote_addr"]; got != req.RemoteAddr {
+		t.Errorf("remote_addr = %v, want %q", got, req.RemoteAddr)
+	}
 }
 
 func TestSkipMigrationsEnvironment(t *testing.T) {
