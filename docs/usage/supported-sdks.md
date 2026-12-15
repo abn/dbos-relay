@@ -58,6 +58,53 @@ Newer schemas are tolerated by the client's migration check until the pin is
 raised, but they are not claimed as tested. A schema below 123 is refused and
 the application uses Attached mode.
 
+## Latest upstream releases
+
+The table below records the current upstream release for each SDK as of
+2026-12-15, the system database schema it targets, and the public source
+commit. Relay does not claim these newer versions as tested; the Attached
+ceiling and Direct window remain unchanged.
+
+| SDK | Latest release | Release date | System schema | Public commit |
+|---|---|---|---|---|
+| Go | `v1.11.0` | 2026-12-15 | 142 | `a3d4f8cbcf05` |
+| Python | `3.8.0` | 2026-12-15 | 142 | `d4418f43ce30` |
+| TypeScript | `v5.8` | 2026-12-15 | 142 | `fd0ab21592c4` |
+| Java | `1.4.0` | 2026-12-01 | 130 | `8b5587830cea` |
+| Rust | `v0.6.0` | 2026-11-10 | 125 | `d4bdb1a6024b` |
+| dbosctl | `v0.17.0` | 2026-12-15 | shared through 142 | `86b567267111` |
+
+Rust `v0.6.0` is pre-production and has no public Conductor connector; it is
+listed for awareness only. The tag `v0.6.0` commit
+`d4bdb1a6024b79f86f298c023a8b490bb1e0515b` is from the public MIT
+`dbos-inc/dbos-transact-rust` repository. dbosctl `v0.17.0` shares the same migration
+trajectory as the SDKs and supports the full schema range through 142.
+
+### Schema progression
+
+The system database schema has advanced through the following generations:
+
+| Schema | Go | Python | TypeScript |
+|---|---|---|---|
+| 123 | `v1.7.0` | `3.3.0` | `v5.3.0` |
+| 125 | `v1.8.0` | `3.4.0` | `v5.4.0` |
+| 130 | `v1.9.0` / `v1.10.0` | -- | -- |
+| 131 | -- | `3.5.0` | `v5.5.0` |
+| 132 | -- | -- | `v5.6.0` |
+| 136 | -- | `3.7.0` | `v5.7.0` |
+| 142 | `v1.11.0` | `3.8.0` | `v5.8.0` |
+
+Java follows a separate path: `1.2.0` at schema 114, `1.3.0` at schema 125,
+and `1.4.0` at schema 130.
+
+### Why newer schemas are not yet claimed
+
+Relay's Direct mode is tested against schema 123 and 125 only. Schemas 130,
+131, 132, 136, and 142 are not yet covered by Relay's test cells. The Go
+client's migration check tolerates newer schemas, but Relay does not promise
+compatibility with them. Raising the Direct window requires new schema
+fixtures, conformance cells, and a separate ADR.
+
 ## Why the Attached ceiling exists
 
 All four SDKs removed the Conductor connector from the public package and moved
@@ -66,14 +113,14 @@ Python, and TypeScript on 2026-10-15, and for Java on 2026-11-12:
 
 | SDK | First post-split release | Current release | Public package after the split |
 |---|---|---|---|
-| Go | `v1.7.0` | `v1.8.0` | `dbos/enterprise.go` loader only |
-| Python | `3.3.0` | `3.4.0` | `dbos/_enterprise.py` loader only |
-| TypeScript | `5.3.0` | `5.4.0` | `dist/src/enterprise.js` loader only |
+| Go | `v1.7.0` | `v1.11.0` | `dbos/enterprise.go` loader only |
+| Python | `3.3.0` | `3.8.0` | `dbos/_enterprise.py` loader only |
+| TypeScript | `5.3.0` | `v5.8` | `dist/src/enterprise.js` loader only |
 | Java | `1.3.0` (2026-11-12) | `1.4.0` (2026-12-01) | Conductor client moved to `dev.dbos:transact-enterprise`; protocol package removed |
 
 The Python, npm, and Java enterprise packages publish under the DBOS Conductor
-Software License: `dbos-enterprise` `3.4.0` on PyPI,
-`@dbos-inc/dbos-enterprise` `5.4.0` on npm, and
+Software License: `dbos-enterprise` `3.8.0` on PyPI,
+`@dbos-inc/dbos-enterprise` `5.7.0` on npm, and
 `dev.dbos:transact-enterprise` `1.4.0` on Maven Central. The Go loader imports
 `go.dbos.dev/dbos-enterprise-go`, which Relay also does not inspect. Relay
 cannot test any of them, so it cannot promise that a post-split SDK connects to
@@ -124,6 +171,12 @@ repository tag dates are the committer dates of the tagged commits.
   Conductor client; its migration list ends at 123.
 * Tag `v1.8.0`, commit `f543516f2014d0c3d80a08dbe44fcc545c76a183`, published
   2026-10-28T01:25:24Z. Its migration list ends at 125.
+* Tag `v1.9.0`, commit `de9ba0c2c80b`, published 2026-11-17T20:38:36Z. Schema
+  130.
+* Tag `v1.10.0`, commit `9f5de5dcc6f7`, published 2026-11-24T17:58:58Z. Schema
+  130.
+* Tag `v1.11.0`, commit `a3d4f8cbcf05`, published 2026-12-15T17:20:13Z. Schema
+  142.
 
 ### Python
 
@@ -136,6 +189,9 @@ repository tag dates are the committer dates of the tagged commits.
   Conductor client; its migration list ends at 123.
 * Tag `3.4.0`, commit `718d06613d9b7dc4c935e098e4608b6745267760`, uploaded
   `2026-10-28T15:25:33Z`. Its migration list ends at 125.
+* Tag `3.5.0`, commit `0e59afe872e5`, uploaded 2026-11-10. Schema 131.
+* Tag `3.7.0`, commit `28192bd87ee8`, uploaded 2026-11-24. Schema 136.
+* Tag `3.8.0`, commit `d4418f43ce30`, uploaded 2026-12-15. Schema 142.
 
 ### TypeScript
 
@@ -149,6 +205,10 @@ repository tag dates are the committer dates of the tagged commits.
   Conductor client; its migration list ends at 123.
 * Tag `v5.4`, commit `a70b65f93e5cf282014b7606a9db91b00231d753`, published
   `2026-10-28T15:30:11Z`. Its migration list ends at 125.
+* Tag `v5.5`, commit `70449427899a`, published 2026-11-10. Schema 131.
+* Tag `v5.7`, commit `7e6cf32fd95a`, published 2026-11-24. Schema 136.
+* Tag `v5.8`, commit `fd0ab21592c4`, published 2026-12-15T16:42:47Z. Schema
+  142.
 
 ### Java
 
