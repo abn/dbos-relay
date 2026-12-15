@@ -45,6 +45,10 @@ type Config struct {
 	// proxy requests.
 	TrustedProxySecret string
 
+	// ProxyLogoutURL optionally points the console at the gateway logout
+	// endpoint for trusted proxy sessions.
+	ProxyLogoutURL string
+
 	// ExecutorDeadline bounds every request dispatched to an executor.
 	ExecutorDeadline time.Duration
 
@@ -158,6 +162,18 @@ func Load(getenv func(string) string) (*Config, error) {
 	cfg.TrustedProxyCIDRs = prefixes
 	problems = append(problems, proxyProblems...)
 
+	proxyLogoutRaw := getenv("RELAY_PROXY_LOGOUT_URL")
+	if proxyLogoutRaw != "" {
+		trimmed := strings.TrimSpace(proxyLogoutRaw)
+		if trimmed == "" {
+			problems = append(problems, errors.New("RELAY_PROXY_LOGOUT_URL must not be whitespace-only"))
+		} else if canonical, err := normalizeProxyLogoutURL(trimmed); err != nil {
+			problems = append(problems, err)
+		} else {
+			cfg.ProxyLogoutURL = canonical
+		}
+	}
+
 	if cfg.TrustedProxySecret != "" && proxyCIDRRaw == "" {
 		problems = append(problems, errors.New("RELAY_TRUSTED_PROXY_SECRET requires RELAY_TRUSTED_PROXY_CIDRS"))
 	}
@@ -210,6 +226,28 @@ func normalizePublicURL(raw string) (string, error) {
 	u.Scheme = scheme
 	u.Host = auth.CanonicalURLHost(u)
 	return strings.TrimRight(u.String(), "/"), nil
+}
+
+func normalizeProxyLogoutURL(raw string) (string, error) {
+	if strings.ContainsAny(raw, "\r\n") {
+		return "", errors.New("RELAY_PROXY_LOGOUT_URL is malformed")
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return "", fmt.Errorf("RELAY_PROXY_LOGOUT_URL: %w", err)
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return "", errors.New("RELAY_PROXY_LOGOUT_URL must use http or https")
+	}
+	if u.Host == "" || u.Hostname() == "" {
+		return "", errors.New("RELAY_PROXY_LOGOUT_URL must include a host")
+	}
+	if u.User != nil {
+		return "", errors.New("RELAY_PROXY_LOGOUT_URL must not include userinfo")
+	}
+	u.Scheme = scheme
+	return u.String(), nil
 }
 
 func parseTrustedProxyCIDRs(raw string) ([]netip.Prefix, []error) {
