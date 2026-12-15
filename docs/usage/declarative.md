@@ -100,9 +100,12 @@ The declarative manifest schema supports the following fields:
 
 `relay apply` does not register data-plane connections. Start Relay with
 `RELAY_CONFIG` pointing at the manifest so the server registers each non-Attached
-entry and verifies the application schema. If initialization fails, Relay logs
-`failed eager data-plane client initialization`, keeps the application
-configured, and retries after a short backoff.
+entry and verifies the application schema. If the manifest cannot be loaded or
+applied, including when a desired domain is already claimed by another
+organisation, startup fails instead of leaving a running server with incomplete
+configuration. Data-plane client initialization failures remain non-fatal:
+Relay logs `failed eager data-plane client initialization`, keeps the
+application configured, and retries after a short backoff.
 
 ## Secret indirection
 
