@@ -340,6 +340,8 @@ Relay database upgrades are covered separately in
 [Operations and migrations](operations.md). A Relay binary cannot run against a
 newer Relay schema, so use the migration and rollback procedures there rather
 than treating application rollback and Relay rollback as one operation.
+See [Rollback procedures](rollback.md) for a tested embedded SQLite migration
+rollback and Direct cutover rollback boundaries.
 
 ## Cutover checklist
 

@@ -82,7 +82,9 @@ database restore may be the safer path after a failed upgrade. Workflow
 mutations or recovery already performed through Direct mode remain in the
 application database; removing the data-plane entry does not undo them.
 
-See [Migrating from Conductor](from-conductor.md) for the application cutover
+See [Rollback procedures](rollback.md) for a tested control-plane migration
+rollback runbook and Direct cutover rollback boundaries. See
+[Migrating from Conductor](from-conductor.md) for the application cutover
 and [Direct mode](direct.md) for the full configuration and operation list.
 
 ## Automatic migration on startup
@@ -162,7 +164,7 @@ the database driver marks `schema_migrations.dirty = true`. When dirty, Relay re
 or apply further migrations:
 
 ```text
-migration failed: Dirty database version <N>. Fix and force version.
+running migrations: database schema is dirty at version <N>: resolve conflicts and run 'relay migrate force --version <N> --confirm'
 ```
 
 Operators must manually inspect the database state, resolve the underlying schema error, and
