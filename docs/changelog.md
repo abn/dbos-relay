@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.8.0](https://github.com/abn/dbos-relay/compare/v0.7.0...v0.8.0) (2026-12-15)
+
+
+### Features
+
+* **auth:** add browser OIDC login ([9d50c33](https://github.com/abn/dbos-relay/commit/9d50c335fd7b02e17bfb1c5d02fb91ce5bc8a380))
+* **auth:** add trusted gateway identity headers ([f0b393d](https://github.com/abn/dbos-relay/commit/f0b393df0964f76519b458fcd8653918d136c6ce))
+* **auth:** support EC and RSA-PSS OIDC JWTs ([6541b44](https://github.com/abn/dbos-relay/commit/6541b44a5a90746e4ce60c793c661fc730766266))
+* **console:** label opaque payloads ([8b25c5a](https://github.com/abn/dbos-relay/commit/8b25c5a1855c0bc4c74e2a1b570f0b86e8c5522c))
+* **identity:** add domain and member provisioning ([29c095b](https://github.com/abn/dbos-relay/commit/29c095bee17c875dc7a38ed00cdff7d411e4e0ef))
+
+
+### Bug Fixes
+
+* **api:** omit revoked keys from token list ([6ed031a](https://github.com/abn/dbos-relay/commit/6ed031abe7f9d50bef2ba1fe7bb765110787b345))
+* **console:** mint keys with default permissions ([35d7218](https://github.com/abn/dbos-relay/commit/35d7218e7b02afbe97b32b5754f919b6bf1d98ae))
+* **identity:** reconcile domain claim enrollment ([a8ca43d](https://github.com/abn/dbos-relay/commit/a8ca43d5750ed6f69b6b8d5c1591f2b3bf1dcc1c))
+
 ## [0.7.0](https://github.com/abn/dbos-relay/compare/v0.6.0...v0.7.0) (2026-11-06)
 
 
