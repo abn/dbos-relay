@@ -97,6 +97,59 @@ func TestGetAPIKeyByLookupRevoked(t *testing.T) {
 	}
 }
 
+func TestListAPIKeysExcludesRevoked(t *testing.T) {
+	s := testStore(t)
+	ctx := context.Background()
+
+	org, err := s.Queries().CreateOrganisation(ctx, "list_keys_auth")
+	if err != nil {
+		t.Fatalf("expected to create valid organisation, got error: %v", err)
+	}
+
+	keep, err := s.Queries().CreateAPIKey(ctx, gen.CreateAPIKeyParams{
+		OrganisationID:   org.ID,
+		Name:             "keep",
+		Lookup:           "dbos_list_keep",
+		KeyHash:          []byte("testhash123"),
+		ApplicationNames: []string{},
+		Permissions:      []string{"application.read"},
+	})
+	if err != nil {
+		t.Fatalf("create keep key: %v", err)
+	}
+	drop, err := s.Queries().CreateAPIKey(ctx, gen.CreateAPIKeyParams{
+		OrganisationID:   org.ID,
+		Name:             "drop",
+		Lookup:           "dbos_list_drop",
+		KeyHash:          []byte("testhash456"),
+		ApplicationNames: []string{},
+		Permissions:      []string{"application.read"},
+	})
+	if err != nil {
+		t.Fatalf("create drop key: %v", err)
+	}
+
+	if _, err := s.Queries().RevokeAPIKey(ctx, gen.RevokeAPIKeyParams{ID: drop.ID, OrganisationID: org.ID}); err != nil {
+		t.Fatalf("revoke drop key: %v", err)
+	}
+
+	hasKeys, err := s.Queries().HasAnyAPIKey(ctx, org.ID)
+	if err != nil {
+		t.Fatalf("check any key: %v", err)
+	}
+	if !hasKeys {
+		t.Fatal("expected HasAnyAPIKey to include revoked keys")
+	}
+
+	keys, err := s.Queries().ListAPIKeys(ctx, org.ID)
+	if err != nil {
+		t.Fatalf("list keys: %v", err)
+	}
+	if len(keys) != 1 || keys[0].ID != keep.ID {
+		t.Fatalf("expected only active key %v, got %+v", keep.ID, keys)
+	}
+}
+
 func TestRenameAPIKey(t *testing.T) {
 	s := testStore(t)
 	ctx := context.Background()

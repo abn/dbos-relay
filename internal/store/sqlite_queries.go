@@ -741,7 +741,7 @@ func (q *sqliteQueries) ListAPIKeys(ctx context.Context, organisationID pgtype.U
 	rows, err := q.db.QueryContext(ctx,
 		`SELECT id, organisation_id, name, lookup, key_hash, application_names, permissions,
 		        created_at, last_used_at, revoked_at
-		 FROM api_keys WHERE organisation_id = ? ORDER BY created_at DESC`,
+		 FROM api_keys WHERE organisation_id = ? AND revoked_at IS NULL ORDER BY created_at DESC`,
 		uuidToText(organisationID),
 	)
 	if err != nil {
@@ -770,6 +770,18 @@ func (q *sqliteQueries) RevokeAPIKey(ctx context.Context, arg gen.RevokeAPIKeyPa
 		nowStr, uuidToText(arg.ID), uuidToText(arg.OrganisationID),
 	)
 	return scanAPIKey(row)
+}
+
+func (q *sqliteQueries) HasAnyAPIKey(ctx context.Context, organisationID pgtype.UUID) (bool, error) {
+	var exists int
+	err := q.db.QueryRowContext(ctx,
+		`SELECT EXISTS (SELECT 1 FROM api_keys WHERE organisation_id = ?)`,
+		uuidToText(organisationID),
+	).Scan(&exists)
+	if err != nil {
+		return false, mapDBErr(err)
+	}
+	return exists != 0, nil
 }
 
 func (q *sqliteQueries) GetAPIKeyByName(ctx context.Context, arg gen.GetAPIKeyByNameParams) (gen.ApiKey, error) {

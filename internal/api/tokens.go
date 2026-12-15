@@ -14,7 +14,7 @@ import (
 	storegen "github.com/abn/relay/internal/store/gen"
 )
 
-// ListTokens lists all API key tokens for an organisation.
+// ListTokens lists active API key tokens for an organisation.
 func (s *Server) ListTokens(ctx context.Context, request gen.ListTokensRequestObject) (gen.ListTokensResponseObject, error) {
 	orgName := normalizeOrg(request.OrgName)
 

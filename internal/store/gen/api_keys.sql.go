@@ -102,9 +102,23 @@ func (q *Queries) GetAPIKeyByName(ctx context.Context, arg GetAPIKeyByNameParams
 	return i, err
 }
 
+const hasAnyAPIKey = `-- name: HasAnyAPIKey :one
+SELECT EXISTS (
+    SELECT 1 FROM api_keys
+    WHERE organisation_id = $1
+)
+`
+
+func (q *Queries) HasAnyAPIKey(ctx context.Context, organisationID pgtype.UUID) (bool, error) {
+	row := q.db.QueryRow(ctx, hasAnyAPIKey, organisationID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const listAPIKeys = `-- name: ListAPIKeys :many
 SELECT id, organisation_id, name, lookup, key_hash, application_names, permissions, created_at, last_used_at, revoked_at FROM api_keys
-WHERE organisation_id = $1
+WHERE organisation_id = $1 AND revoked_at IS NULL
 ORDER BY created_at DESC
 `
 

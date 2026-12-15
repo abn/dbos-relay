@@ -614,6 +614,91 @@ func TestSQLite_AutoscalingPolicies(t *testing.T) {
 	}
 }
 
+func TestSQLiteListAPIKeysExcludesRevoked(t *testing.T) {
+	s := newTestSQLiteStore(t)
+	ctx := context.Background()
+
+	org, err := s.Queries().CreateOrganisation(ctx, "list_keys_sqlite")
+	if err != nil {
+		t.Fatalf("create org: %v", err)
+	}
+
+	keep, err := s.Queries().CreateAPIKey(ctx, gen.CreateAPIKeyParams{
+		OrganisationID:   org.ID,
+		Name:             "keep",
+		Lookup:           "dbos_list_sqlite_keep",
+		KeyHash:          []byte("hash1"),
+		ApplicationNames: []string{},
+		Permissions:      []string{},
+	})
+	if err != nil {
+		t.Fatalf("create keep key: %v", err)
+	}
+	drop, err := s.Queries().CreateAPIKey(ctx, gen.CreateAPIKeyParams{
+		OrganisationID:   org.ID,
+		Name:             "drop",
+		Lookup:           "dbos_list_sqlite_drop",
+		KeyHash:          []byte("hash2"),
+		ApplicationNames: []string{},
+		Permissions:      []string{},
+	})
+	if err != nil {
+		t.Fatalf("create drop key: %v", err)
+	}
+
+	keys, err := s.Queries().ListAPIKeys(ctx, org.ID)
+	if err != nil {
+		t.Fatalf("list keys: %v", err)
+	}
+	if len(keys) != 2 {
+		t.Fatalf("expected 2 active keys, got %d", len(keys))
+	}
+
+	if _, err := s.Queries().RevokeAPIKey(ctx, gen.RevokeAPIKeyParams{ID: drop.ID, OrganisationID: org.ID}); err != nil {
+		t.Fatalf("revoke drop key: %v", err)
+	}
+	hasKeys, err := s.Queries().HasAnyAPIKey(ctx, org.ID)
+	if err != nil {
+		t.Fatalf("check any key: %v", err)
+	}
+	if !hasKeys {
+		t.Fatal("expected HasAnyAPIKey to include revoked keys")
+	}
+	keys, err = s.Queries().ListAPIKeys(ctx, org.ID)
+	if err != nil {
+		t.Fatalf("list keys after revoke: %v", err)
+	}
+	if len(keys) != 1 || keys[0].ID != keep.ID {
+		t.Fatalf("expected only active key %v, got %+v", keep.ID, keys)
+	}
+
+	reused, err := s.Queries().CreateAPIKey(ctx, gen.CreateAPIKeyParams{
+		OrganisationID:   org.ID,
+		Name:             "drop",
+		Lookup:           "dbos_list_sqlite_drop_reused",
+		KeyHash:          []byte("hash3"),
+		ApplicationNames: []string{},
+		Permissions:      []string{},
+	})
+	if err != nil {
+		t.Fatalf("reuse revoked key name: %v", err)
+	}
+	keys, err = s.Queries().ListAPIKeys(ctx, org.ID)
+	if err != nil {
+		t.Fatalf("list keys after reuse: %v", err)
+	}
+	if len(keys) != 2 {
+		t.Fatalf("expected 2 active keys after reuse, got %d", len(keys))
+	}
+	seen := map[pgtype.UUID]bool{}
+	for _, k := range keys {
+		seen[k.ID] = true
+	}
+	if !seen[keep.ID] || !seen[reused.ID] {
+		t.Fatalf("expected active keys %v and %v in list, got %+v", keep.ID, reused.ID, keys)
+	}
+}
+
 func TestSQLiteRenameAPIKey(t *testing.T) {
 	s := newTestSQLiteStore(t)
 	ctx := context.Background()

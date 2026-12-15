@@ -408,7 +408,7 @@ against Relay running as the target server, asserting behavior matching the `dbo
   - `permission list`: `GET /v2/orgs/{orgName}/permissions` returns list of grantable
     permissions in all modes.
 - [ ] **API Keys**:
-  - `api-key list`: `GET /v2/orgs/{orgName}/tokens` returns API keys.
+  - `api-key list`: `GET /v2/orgs/{orgName}/tokens` returns active API keys; Relay omits revoked keys.
   - `api-key create`: `POST /v2/orgs/{orgName}/tokens/{tokenName}` mints API key with secret
     returned once in HTTP 201 response.
   - `api-key rename`: `PATCH /v2/orgs/{orgName}/tokens/{tokenName}` renames an active key from

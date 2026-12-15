@@ -560,8 +560,8 @@ func Apply(ctx context.Context, s *store.Store, cfg *Config) (*Plan, error) {
 
 		// Ensure default API key exists for conductor WebSocket connections
 		if org.ID.Valid {
-			keys, err := tx.ListAPIKeys(ctx, org.ID)
-			if err == nil && len(keys) == 0 {
+			hasKeys, err := tx.HasAnyAPIKey(ctx, org.ID)
+			if err == nil && !hasKeys {
 				var rawKey string
 				var record auth.KeyRecord
 				if envKey := os.Getenv("RELAY_API_KEY"); envKey != "" {

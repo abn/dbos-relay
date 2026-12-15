@@ -50,6 +50,7 @@ type Querier interface {
 	GetUserBySubject(ctx context.Context, subject string) (User, error)
 	GetUserByUsername(ctx context.Context, username string) (User, error)
 	GetUserPrimaryOrganisation(ctx context.Context, userID pgtype.UUID) (GetUserPrimaryOrganisationRow, error)
+	HasAnyAPIKey(ctx context.Context, organisationID pgtype.UUID) (bool, error)
 	HeartbeatInstance(ctx context.Context, id pgtype.UUID) error
 	ListAPIKeys(ctx context.Context, organisationID pgtype.UUID) ([]ApiKey, error)
 	ListAlertingRulesByApplication(ctx context.Context, applicationID pgtype.UUID) ([]AlertingRule, error)
