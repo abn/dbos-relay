@@ -115,130 +115,136 @@ func AuthMiddleware(server *Server) func(http.Handler) http.Handler {
 			if authHeader == "" && r.URL.Query().Get("token") != "" {
 				authHeader = "Bearer " + r.URL.Query().Get("token")
 			}
-			if authHeader == "" {
-				problem.Write(w, &problem.Problem{
-					Type:   "about:blank",
-					Title:  "Unauthorized",
-					Status: http.StatusUnauthorized,
-					Detail: "Authorization header required",
-				})
-				return
-			}
 
-			parts := strings.SplitN(authHeader, " ", 2)
-			if len(parts) != 2 || !strings.EqualFold(parts[0], "Bearer") {
-				problem.Write(w, &problem.Problem{
-					Type:   "about:blank",
-					Title:  "Unauthorized",
-					Status: http.StatusUnauthorized,
-					Detail: "Bearer token format required",
-				})
-				return
-			}
-
-			token := parts[1]
 			var identity *auth.UserIdentity
-
-			// API Key path (starts with dbos_)
-			if strings.HasPrefix(token, auth.KeyPrefix) {
-				lookup := auth.Lookup(token)
-				keyRec, err := server.store.GetAPIKeyByLookup(r.Context(), lookup)
-				if err != nil || !auth.AuthenticateKey(token, keyRec.KeyHash) {
+			if authHeader == "" {
+				if server.proxy == nil || !server.proxy.Enabled() {
 					problem.Write(w, &problem.Problem{
 						Type:   "about:blank",
 						Title:  "Unauthorized",
 						Status: http.StatusUnauthorized,
-						Detail: "Invalid API key",
+						Detail: "Authorization header required",
 					})
 					return
 				}
 
-				_ = server.store.TouchAPIKeyLastUsed(r.Context(), keyRec.ID)
-
-				orgName := ""
-				if orgGetter, ok := server.store.(interface {
-					GetOrganisationByID(ctx context.Context, id pgtype.UUID) (storegen.Organisation, error)
-				}); ok {
-					if org, err := orgGetter.GetOrganisationByID(r.Context(), keyRec.OrganisationID); err == nil {
-						orgName = org.Name
+				claims, err := server.proxy.Authenticate(r)
+				if err != nil {
+					detail := "Authorization header required"
+					switch {
+					case errors.Is(err, auth.ErrProxySecret):
+						detail = "Invalid proxy secret"
+					case errors.Is(err, auth.ErrProxySubject):
+						detail = "Proxy identity subject required"
+					case errors.Is(err, auth.ErrProxyUsername):
+						detail = "Proxy identity cannot produce a valid username"
 					}
+					problem.Write(w, &problem.Problem{
+						Type:   "about:blank",
+						Title:  "Unauthorized",
+						Status: http.StatusUnauthorized,
+						Detail: detail,
+					})
+					return
 				}
-				identity = &auth.UserIdentity{
-					Subject:          keyRec.Lookup,
-					Username:         keyRec.Name,
-					IsAdmin:          false,
-					IsAPIKey:         true,
-					Token:            token,
-					OrgID:            keyRec.OrganisationID,
-					OrgName:          orgName,
-					ApplicationNames: keyRec.ApplicationNames,
-					Permissions:      keyRec.Permissions,
+
+				identity, err = provisionIdentity(r.Context(), server.store, claims, "", true)
+				if err != nil {
+					detail := "Proxy identity cannot produce a valid username"
+					if !errors.Is(err, auth.ErrProxyUsername) {
+						detail = "Invalid proxy identity"
+					}
+					problem.Write(w, &problem.Problem{
+						Type:   "about:blank",
+						Title:  "Unauthorized",
+						Status: http.StatusUnauthorized,
+						Detail: detail,
+					})
+					return
 				}
 			} else {
-				// OIDC JWT path
-				val, ok := server.validator.(auth.Validator)
-				if !ok || val == nil {
+				parts := strings.SplitN(authHeader, " ", 2)
+				if len(parts) != 2 || !strings.EqualFold(parts[0], "Bearer") {
 					problem.Write(w, &problem.Problem{
 						Type:   "about:blank",
 						Title:  "Unauthorized",
 						Status: http.StatusUnauthorized,
-						Detail: "OIDC validator not configured",
+						Detail: "Bearer token format required",
 					})
 					return
 				}
 
-				claims, err := val.Validate(r.Context(), token)
-				if err != nil {
-					problem.Write(w, &problem.Problem{
-						Type:   "about:blank",
-						Title:  "Unauthorized",
-						Status: http.StatusUnauthorized,
-						Detail: "invalid token",
-					})
-					return
-				}
+				token := parts[1]
 
-				username := claims.PreferredUsername
-				if username == "" && claims.Email != "" {
-					username = strings.Split(claims.Email, "@")[0]
-				}
-				if username == "" {
-					username = claims.Subject
-				}
+				// API Key path (starts with dbos_)
+				if strings.HasPrefix(token, auth.KeyPrefix) {
+					lookup := auth.Lookup(token)
+					keyRec, err := server.store.GetAPIKeyByLookup(r.Context(), lookup)
+					if err != nil || !auth.AuthenticateKey(token, keyRec.KeyHash) {
+						problem.Write(w, &problem.Problem{
+							Type:   "about:blank",
+							Title:  "Unauthorized",
+							Status: http.StatusUnauthorized,
+							Detail: "Invalid API key",
+						})
+						return
+					}
 
-				user, err := server.store.UpsertUser(r.Context(), storegen.UpsertUserParams{
-					Subject:  claims.Subject,
-					Username: username,
-					Email:    claims.Email,
-					IsAdmin:  false,
-				})
-				if err != nil {
-					user, _ = server.store.GetUserBySubject(r.Context(), claims.Subject)
-				}
+					_ = server.store.TouchAPIKeyLastUsed(r.Context(), keyRec.ID)
 
-				enrolDomainClaim(r.Context(), server.store, user, claims)
-
-				var orgName, roleName string
-				primaryOrg, err := resolvePrimaryOrganisation(r.Context(), server.store, user)
-				if err != nil || primaryOrg.Name == "" {
-					pOrgName, err := resolvePersonalOrg(r.Context(), server.store, user)
-					if err == nil {
-						orgName = pOrgName
-						roleName = auth.RoleAdmin
+					orgName := ""
+					if orgGetter, ok := server.store.(interface {
+						GetOrganisationByID(ctx context.Context, id pgtype.UUID) (storegen.Organisation, error)
+					}); ok {
+						if org, err := orgGetter.GetOrganisationByID(r.Context(), keyRec.OrganisationID); err == nil {
+							orgName = org.Name
+						}
+					}
+					identity = &auth.UserIdentity{
+						Subject:          keyRec.Lookup,
+						Username:         keyRec.Name,
+						IsAdmin:          false,
+						IsAPIKey:         true,
+						Token:            token,
+						OrgID:            keyRec.OrganisationID,
+						OrgName:          orgName,
+						ApplicationNames: keyRec.ApplicationNames,
+						Permissions:      keyRec.Permissions,
 					}
 				} else {
-					orgName = primaryOrg.Name
-					roleName = primaryOrg.RoleName
-				}
+					// OIDC JWT path
+					val, ok := server.validator.(auth.Validator)
+					if !ok || val == nil {
+						problem.Write(w, &problem.Problem{
+							Type:   "about:blank",
+							Title:  "Unauthorized",
+							Status: http.StatusUnauthorized,
+							Detail: "OIDC validator not configured",
+						})
+						return
+					}
 
-				identity = &auth.UserIdentity{
-					Subject:  claims.Subject,
-					Username: user.Username,
-					Email:    user.Email,
-					IsAdmin:  user.IsAdmin,
-					OrgName:  orgName,
-					Role:     roleName,
-					Token:    token,
+					claims, err := val.Validate(r.Context(), token)
+					if err != nil {
+						problem.Write(w, &problem.Problem{
+							Type:   "about:blank",
+							Title:  "Unauthorized",
+							Status: http.StatusUnauthorized,
+							Detail: "invalid token",
+						})
+						return
+					}
+
+					identity, err = provisionIdentity(r.Context(), server.store, claims, token, false)
+					if err != nil {
+						problem.Write(w, &problem.Problem{
+							Type:   "about:blank",
+							Title:  "Unauthorized",
+							Status: http.StatusUnauthorized,
+							Detail: "invalid token",
+						})
+						return
+					}
 				}
 			}
 

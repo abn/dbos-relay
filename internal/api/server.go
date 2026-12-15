@@ -6,6 +6,7 @@ import (
 	"sync"
 
 	"github.com/abn/relay/internal/api/gen"
+	"github.com/abn/relay/internal/auth"
 	"github.com/abn/relay/internal/router"
 	storegen "github.com/abn/relay/internal/store/gen"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -69,6 +70,7 @@ type Server struct {
 	logger      *slog.Logger
 	authEnabled bool
 	validator   any
+	proxy       *auth.ProxyAuthenticator
 	orgSecrets  sync.Map
 	broadcaster *EventBroadcaster
 }
@@ -102,6 +104,13 @@ func (s *Server) PublishEvent(evt StreamEvent) {
 func (s *Server) WithAuth(enabled bool, validator any) *Server {
 	s.authEnabled = enabled
 	s.validator = validator
+	return s
+}
+
+// WithProxyAuth configures trusted reverse-proxy identity header
+// authentication for the server.
+func (s *Server) WithProxyAuth(proxy *auth.ProxyAuthenticator) *Server {
+	s.proxy = proxy
 	return s
 }
 

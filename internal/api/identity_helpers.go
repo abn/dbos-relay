@@ -95,6 +95,68 @@ func enrolDomainClaim(ctx context.Context, store StoreReader, user storegen.User
 	})
 }
 
+// provisionIdentity upserts a user from validated claims, reconciles
+// domain-claim enrollment, and resolves their primary organisation and role.
+// OIDC and trusted proxy authentication share this path.
+func provisionIdentity(ctx context.Context, store StoreReader, claims *auth.Claims, token string, validateUsername bool) (*auth.UserIdentity, error) {
+	existing, existingErr := store.GetUserBySubject(ctx, claims.Subject)
+	hasExisting := existingErr == nil
+
+	username := claims.PreferredUsername
+	if username == "" {
+		switch {
+		case hasExisting && existing.Username != "":
+			username = existing.Username
+		case claims.Email != "":
+			username = strings.Split(claims.Email, "@")[0]
+		default:
+			username = claims.Subject
+		}
+	}
+	if validateUsername && !auth.ValidUsername(username) {
+		return nil, auth.ErrProxyUsername
+	}
+	email := claims.Email
+	if email == "" && hasExisting {
+		email = existing.Email
+	}
+
+	user, err := store.UpsertUser(ctx, storegen.UpsertUserParams{
+		Subject:  claims.Subject,
+		Username: username,
+		Email:    email,
+		IsAdmin:  false,
+	})
+	if err != nil {
+		user, _ = store.GetUserBySubject(ctx, claims.Subject)
+	}
+
+	enrolDomainClaim(ctx, store, user, claims)
+
+	var orgName, roleName string
+	primaryOrg, err := resolvePrimaryOrganisation(ctx, store, user)
+	if err != nil || primaryOrg.Name == "" {
+		pOrgName, err := resolvePersonalOrg(ctx, store, user)
+		if err == nil {
+			orgName = pOrgName
+			roleName = auth.RoleAdmin
+		}
+	} else {
+		orgName = primaryOrg.Name
+		roleName = primaryOrg.RoleName
+	}
+
+	return &auth.UserIdentity{
+		Subject:  claims.Subject,
+		Username: user.Username,
+		Email:    user.Email,
+		IsAdmin:  user.IsAdmin,
+		OrgName:  orgName,
+		Role:     roleName,
+		Token:    token,
+	}, nil
+}
+
 // resolvePrimaryOrganisation returns the user's primary organisation. A
 // verified email domain claim whose organisation already contains the user
 // takes precedence over earlier memberships.

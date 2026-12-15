@@ -182,11 +182,18 @@ func newServeCommand() *cobra.Command {
 
 			apiServer := api.NewServer(r, s.Queries(), logger)
 			if !noAuth && cfg.AuthEnabled() {
-				val := auth.NewOIDCValidator(cfg.OIDCIssuer, cfg.OIDCAudience, nil)
-				if err := val.Init(ctx); err != nil {
-					return fmt.Errorf("failed to initialize OIDC validator: %w", err)
+				var validator any
+				if cfg.OIDCIssuer != "" {
+					val := auth.NewOIDCValidator(cfg.OIDCIssuer, cfg.OIDCAudience, nil)
+					if err := val.Init(ctx); err != nil {
+						return fmt.Errorf("failed to initialize OIDC validator: %w", err)
+					}
+					validator = val
 				}
-				apiServer.WithAuth(true, val)
+				if len(cfg.TrustedProxyCIDRs) > 0 {
+					apiServer.WithProxyAuth(auth.NewProxyAuthenticator(cfg.TrustedProxyCIDRs, cfg.TrustedProxySecret))
+				}
+				apiServer.WithAuth(true, validator)
 			} else {
 				apiServer.WithAuth(false, nil)
 			}

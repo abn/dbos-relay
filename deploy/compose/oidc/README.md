@@ -64,3 +64,7 @@ export RELAY_AUTH_ENABLED=true
 export RELAY_OIDC_ISSUER="http://localhost:5556/dex"
 export RELAY_OIDC_AUDIENCE="relay-client"
 ```
+
+## Gateway integration
+
+When a forward-auth gateway fronts Relay, use either bearer pass-through, where the gateway forwards the original bearer or ID token and `RELAY_OIDC_AUDIENCE` matches the token's audience or client ID, or trusted proxy identity headers configured with `RELAY_TRUSTED_PROXY_CIDRS` and optional `RELAY_TRUSTED_PROXY_SECRET`. See [Production hardening](../../../docs/usage/hardening.md#authenticating-through-a-gateway) for the exact header, source restriction, and gateway stripping requirements.
