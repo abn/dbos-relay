@@ -68,6 +68,7 @@ func newServeCommand() *cobra.Command {
 				Level: cfg.LogLevel,
 			}))
 			slog.SetDefault(logger)
+			warnTrustedProxyWithoutSecret(logger, cfg)
 
 			ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
 			defer stop()
@@ -293,6 +294,13 @@ func newServeCommand() *cobra.Command {
 	cmd.Flags().BoolVarP(&embedded, "embedded", "e", false, "Run in embedded SQLite mode (defaults to ./data/relay.db)")
 	cmd.Flags().StringVar(&databaseURL, "database-url", "", "Database connection URL (PostgreSQL or SQLite)")
 	return cmd
+}
+
+func warnTrustedProxyWithoutSecret(logger *slog.Logger, cfg *config.Config) {
+	if len(cfg.TrustedProxyCIDRs) == 0 || cfg.TrustedProxySecret != "" {
+		return
+	}
+	logger.Warn("trusted proxy authentication has no shared secret: clients able to reach Relay from a trusted proxy address can assert identity headers; set RELAY_TRUSTED_PROXY_SECRET or restrict the listener")
 }
 
 type requestIDContextKey struct{}
