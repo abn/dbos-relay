@@ -81,7 +81,8 @@ The declarative manifest schema supports the following fields:
   * Domain claims do not have a role field. Claim enrollment always assigns the viewer role.
   * Omitting `domain_claims` or leaving it empty means no claims are desired, so `relay apply` deletes all existing claims for the manifest organisation.
 * `applications`: List of application definitions:
-  * `name`: Unique application name (required).
+  * `name`: Unique application name (required). Must be 3 to 256 characters,
+    containing only lowercase alphanumeric characters, dashes, and underscores.
   * `description`: Freeform text description.
   * `stuck_sla_secs`: SLA threshold in seconds for alerting on stuck workflows.
   * `executor_timeout_secs`: Liveness timeout in seconds before an executor is declared dead.

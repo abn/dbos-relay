@@ -15,7 +15,11 @@ import (
 
 func newTestSQLiteStore(t *testing.T) *Store {
 	t.Helper()
-	ctx := context.Background()
+	return newTestSQLiteStoreWithContext(t, context.Background())
+}
+
+func newTestSQLiteStoreWithContext(t *testing.T, ctx context.Context) *Store {
+	t.Helper()
 
 	s, err := Open(ctx, "sqlite://:memory:")
 	if err != nil {
@@ -56,8 +60,8 @@ func TestSQLite_MigrationLifecycle(t *testing.T) {
 	if dirty {
 		t.Fatalf("database is dirty after migration")
 	}
-	if v != 9 {
-		t.Fatalf("expected migration version 9, got %d", v)
+	if v != 10 {
+		t.Fatalf("expected migration version 10, got %d", v)
 	}
 
 	// Migrate down 1 step
@@ -68,8 +72,8 @@ func TestSQLite_MigrationLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatalf("failed to get migrate version after down: %v", err)
 	}
-	if v != 8 {
-		t.Fatalf("expected migration version 8, got %d", v)
+	if v != 9 {
+		t.Fatalf("expected migration version 9, got %d", v)
 	}
 
 	// Migrate back up
@@ -77,8 +81,8 @@ func TestSQLite_MigrationLifecycle(t *testing.T) {
 		t.Fatalf("failed to migrate back up: %v", err)
 	}
 	v, _, _ = s.MigrateVersion(ctx)
-	if v != 9 {
-		t.Fatalf("expected migration version 9, got %d", v)
+	if v != 10 {
+		t.Fatalf("expected migration version 10, got %d", v)
 	}
 }
 
