@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/netip"
 	"strings"
 	"time"
 )
@@ -23,11 +24,19 @@ type Config struct {
 	InternalSecret   string
 
 	// OIDCIssuer, OIDCAudience, and OIDCClientID configure the identity provider.
-	// When OIDCIssuer is set, authentication is enabled; when unset, Relay runs
-	// in self-hosted no-auth mode.
+	// When OIDCIssuer is set, bearer tokens are validated against it.
 	OIDCIssuer   string
 	OIDCAudience string
 	OIDCClientID string
+
+	// TrustedProxyCIDRs enables trusted reverse-proxy identity headers when
+	// non-empty. Only requests whose remote address matches one of the
+	// prefixes may assert X-Auth-Request-* headers.
+	TrustedProxyCIDRs []netip.Prefix
+
+	// TrustedProxySecret optionally requires X-Relay-Proxy-Secret on trusted
+	// proxy requests.
+	TrustedProxySecret string
 
 	// ExecutorDeadline bounds every request dispatched to an executor.
 	ExecutorDeadline time.Duration
@@ -39,9 +48,10 @@ type Config struct {
 	PeerScheme  string
 }
 
-// AuthEnabled reports whether OIDC authentication is configured.
+// AuthEnabled reports whether OIDC or trusted proxy authentication is
+// configured.
 func (c *Config) AuthEnabled() bool {
-	return c.OIDCIssuer != ""
+	return c.OIDCIssuer != "" || len(c.TrustedProxyCIDRs) > 0
 }
 
 // IsEmbedded reports whether Relay is configured to run with an embedded SQLite engine.
@@ -74,9 +84,9 @@ func Load(getenv func(string) string) (*Config, error) {
 	}
 
 	cfg := &Config{
-		DatabaseURL:      dbURL,
-		Embedded:         isEmbedded,
-		ListenAddr:       or(getenv("RELAY_LISTEN_ADDR"), defaultListenAddr),
+		DatabaseURL: dbURL,
+		Embedded:    isEmbedded,
+		ListenAddr:  or(getenv("RELAY_LISTEN_ADDR"), defaultListenAddr),
 		// Provenance: https://docs.dbos.dev/production/hosting-conductor (confirmed 2026-09-08)
 		AdvertiseAddress: or(or(getenv("RELAY_ADVERTISE_ADDRESS"), getenv("DBOS__ADVERTISE_ADDRESS")), "127.0.0.1"),
 		InternalSecret:   getenv("RELAY_INTERNAL_SECRET"),
@@ -102,6 +112,24 @@ func Load(getenv func(string) string) (*Config, error) {
 
 	if cfg.OIDCIssuer != "" && cfg.OIDCAudience == "" {
 		problems = append(problems, errors.New("RELAY_OIDC_AUDIENCE is required when RELAY_OIDC_ISSUER is set"))
+	}
+
+	proxySecretRaw := getenv("RELAY_TRUSTED_PROXY_SECRET")
+	if proxySecretRaw != "" {
+		if strings.TrimSpace(proxySecretRaw) == "" {
+			problems = append(problems, errors.New("RELAY_TRUSTED_PROXY_SECRET must not be whitespace-only"))
+		} else {
+			cfg.TrustedProxySecret = strings.TrimSpace(proxySecretRaw)
+		}
+	}
+
+	proxyCIDRRaw := strings.TrimSpace(getenv("RELAY_TRUSTED_PROXY_CIDRS"))
+	prefixes, proxyProblems := parseTrustedProxyCIDRs(proxyCIDRRaw)
+	cfg.TrustedProxyCIDRs = prefixes
+	problems = append(problems, proxyProblems...)
+
+	if cfg.TrustedProxySecret != "" && proxyCIDRRaw == "" {
+		problems = append(problems, errors.New("RELAY_TRUSTED_PROXY_SECRET requires RELAY_TRUSTED_PROXY_CIDRS"))
 	}
 
 	if cfg.InternalSecret == "" && cfg.AuthEnabled() {
@@ -132,6 +160,53 @@ func Load(getenv func(string) string) (*Config, error) {
 		return nil, errors.Join(problems...)
 	}
 	return cfg, nil
+}
+
+func parseTrustedProxyCIDRs(raw string) ([]netip.Prefix, []error) {
+	if raw == "" {
+		return nil, nil
+	}
+	var prefixes []netip.Prefix
+	var problems []error
+	for _, part := range strings.Split(raw, ",") {
+		entry := strings.TrimSpace(part)
+		if entry == "" {
+			problems = append(problems, errors.New("RELAY_TRUSTED_PROXY_CIDRS contains an empty entry"))
+			continue
+		}
+		if strings.Contains(entry, "/") {
+			prefix, err := parseTrustedProxyPrefix(entry)
+			if err != nil {
+				problems = append(problems, err)
+				continue
+			}
+			prefixes = append(prefixes, prefix)
+			continue
+		}
+		addr, err := netip.ParseAddr(entry)
+		if err != nil || addr.Zone() != "" {
+			problems = append(problems, fmt.Errorf("RELAY_TRUSTED_PROXY_CIDRS: invalid IP address %q", entry))
+			continue
+		}
+		addr = addr.Unmap()
+		prefixes = append(prefixes, netip.PrefixFrom(addr, addr.BitLen()))
+	}
+	return prefixes, problems
+}
+
+func parseTrustedProxyPrefix(entry string) (netip.Prefix, error) {
+	prefix, err := netip.ParsePrefix(entry)
+	if err != nil {
+		return netip.Prefix{}, fmt.Errorf("RELAY_TRUSTED_PROXY_CIDRS: invalid CIDR %q: %w", entry, err)
+	}
+	if prefix.Addr().Is4In6() {
+		if prefix.Bits() < 96 {
+			return netip.Prefix{}, fmt.Errorf("RELAY_TRUSTED_PROXY_CIDRS: IPv4-mapped IPv6 CIDR %q must have prefix length at least /96", entry)
+		}
+		addr := prefix.Addr().Unmap()
+		return netip.PrefixFrom(addr, prefix.Bits()-96).Masked(), nil
+	}
+	return prefix.Masked(), nil
 }
 
 func or(value, fallback string) string {

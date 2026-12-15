@@ -1,6 +1,7 @@
 package config_test
 
 import (
+	"net/netip"
 	"strings"
 	"testing"
 	"time"
@@ -102,10 +103,10 @@ func TestLoadOIDCRequiresAudience(t *testing.T) {
 func TestLoadTLSConfiguration(t *testing.T) {
 	t.Run("both cert and key set", func(t *testing.T) {
 		got, err := config.Load(env(map[string]string{
-			"RELAY_DATABASE_URL":   "postgres://localhost/relay",
-			"RELAY_TLS_CERT_FILE":  "/path/to/cert.pem",
-			"RELAY_TLS_KEY_FILE":   "/path/to/key.pem",
-			"RELAY_PEER_SCHEME":    "https",
+			"RELAY_DATABASE_URL":  "postgres://localhost/relay",
+			"RELAY_TLS_CERT_FILE": "/path/to/cert.pem",
+			"RELAY_TLS_KEY_FILE":  "/path/to/key.pem",
+			"RELAY_PEER_SCHEME":   "https",
 		}))
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
@@ -137,7 +138,7 @@ func TestLoadTLSConfiguration(t *testing.T) {
 	t.Run("only key set fails", func(t *testing.T) {
 		_, err := config.Load(env(map[string]string{
 			"RELAY_DATABASE_URL": "postgres://localhost/relay",
-			"RELAY_TLS_KEY_FILE":  "/path/to/key.pem",
+			"RELAY_TLS_KEY_FILE": "/path/to/key.pem",
 		}))
 		if err == nil {
 			t.Fatal("expected error when only key file is set, got nil")
@@ -146,4 +147,166 @@ func TestLoadTLSConfiguration(t *testing.T) {
 			t.Fatalf("unexpected error: %v", err)
 		}
 	})
+}
+
+func TestLoadTrustedProxyCIDRs(t *testing.T) {
+	got, err := config.Load(env(map[string]string{
+		"RELAY_DATABASE_URL":         "postgres://localhost/relay",
+		"RELAY_INTERNAL_SECRET":      "internal-secret",
+		"RELAY_TRUSTED_PROXY_CIDRS":  " 10.0.0.0/8, 192.168.1.10 , ::1 ",
+		"RELAY_TRUSTED_PROXY_SECRET": "proxy-secret",
+	}))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if !got.AuthEnabled() {
+		t.Fatal("AuthEnabled = false, want true when trusted proxy CIDRs are configured")
+	}
+	want := []netip.Prefix{
+		netip.MustParsePrefix("10.0.0.0/8"),
+		netip.MustParsePrefix("192.168.1.10/32"),
+		netip.MustParsePrefix("::1/128"),
+	}
+	if len(got.TrustedProxyCIDRs) != len(want) {
+		t.Fatalf("TrustedProxyCIDRs = %v, want %v", got.TrustedProxyCIDRs, want)
+	}
+	for i := range want {
+		if got.TrustedProxyCIDRs[i] != want[i] {
+			t.Errorf("TrustedProxyCIDRs[%d] = %v, want %v", i, got.TrustedProxyCIDRs[i], want[i])
+		}
+	}
+	if got.TrustedProxySecret != "proxy-secret" {
+		t.Errorf("TrustedProxySecret = %q, want proxy-secret", got.TrustedProxySecret)
+	}
+}
+
+func TestLoadTrustedProxyMappedIPv6CIDR(t *testing.T) {
+	got, err := config.Load(env(map[string]string{
+		"RELAY_DATABASE_URL":        "postgres://localhost/relay",
+		"RELAY_INTERNAL_SECRET":     "internal-secret",
+		"RELAY_TRUSTED_PROXY_CIDRS": "::ffff:192.0.2.0/120, ::ffff:198.51.100.7",
+	}))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	want := []netip.Prefix{
+		netip.MustParsePrefix("192.0.2.0/24"),
+		netip.MustParsePrefix("198.51.100.7/32"),
+	}
+	if len(got.TrustedProxyCIDRs) != len(want) {
+		t.Fatalf("TrustedProxyCIDRs = %v, want %v", got.TrustedProxyCIDRs, want)
+	}
+	for i := range want {
+		if got.TrustedProxyCIDRs[i] != want[i] {
+			t.Errorf("TrustedProxyCIDRs[%d] = %v, want %v", i, got.TrustedProxyCIDRs[i], want[i])
+		}
+	}
+}
+
+func TestLoadRejectsUnmappableIPv4InIPv6Prefix(t *testing.T) {
+	_, err := config.Load(env(map[string]string{
+		"RELAY_DATABASE_URL":        "postgres://localhost/relay",
+		"RELAY_INTERNAL_SECRET":     "internal-secret",
+		"RELAY_TRUSTED_PROXY_CIDRS": "::ffff:192.0.2.0/64",
+	}))
+	if err == nil {
+		t.Fatal("want error for IPv4-mapped IPv6 CIDR shorter than /96")
+	}
+	if !strings.Contains(err.Error(), "RELAY_TRUSTED_PROXY_CIDRS") ||
+		!strings.Contains(err.Error(), "IPv4-mapped IPv6 CIDR") {
+		t.Fatalf("error should clearly name the mapped CIDR problem, got %q", err)
+	}
+}
+
+func TestLoadTrustedProxySecretTrimmed(t *testing.T) {
+	got, err := config.Load(env(map[string]string{
+		"RELAY_DATABASE_URL":         "postgres://localhost/relay",
+		"RELAY_INTERNAL_SECRET":      "internal-secret",
+		"RELAY_TRUSTED_PROXY_CIDRS":  "10.0.0.0/8",
+		"RELAY_TRUSTED_PROXY_SECRET": " \tproxy-secret\n",
+	}))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if got.TrustedProxySecret != "proxy-secret" {
+		t.Errorf("TrustedProxySecret = %q, want trimmed proxy-secret", got.TrustedProxySecret)
+	}
+}
+
+func TestLoadRejectsWhitespaceOnlyTrustedProxySecret(t *testing.T) {
+	_, err := config.Load(env(map[string]string{
+		"RELAY_DATABASE_URL":         "postgres://localhost/relay",
+		"RELAY_INTERNAL_SECRET":      "internal-secret",
+		"RELAY_TRUSTED_PROXY_CIDRS":  "10.0.0.0/8",
+		"RELAY_TRUSTED_PROXY_SECRET": " \t\n",
+	}))
+	if err == nil {
+		t.Fatal("want error for whitespace-only RELAY_TRUSTED_PROXY_SECRET")
+	}
+	if !strings.Contains(err.Error(), "RELAY_TRUSTED_PROXY_SECRET") ||
+		!strings.Contains(err.Error(), "whitespace-only") {
+		t.Fatalf("error should clearly name the whitespace-only secret, got %q", err)
+	}
+}
+
+func TestLoadRejectsInvalidTrustedProxyCIDR(t *testing.T) {
+	for _, raw := range []string{"10.0.0.0/33", "not-an-address", "10.0.0.0/8, "} {
+		t.Run(raw, func(t *testing.T) {
+			_, err := config.Load(env(map[string]string{
+				"RELAY_DATABASE_URL":        "postgres://localhost/relay",
+				"RELAY_INTERNAL_SECRET":     "internal-secret",
+				"RELAY_TRUSTED_PROXY_CIDRS": raw,
+			}))
+			if err == nil {
+				t.Fatal("want error for malformed trusted proxy CIDR entry, got nil")
+			}
+			if !strings.Contains(err.Error(), "RELAY_TRUSTED_PROXY_CIDRS") {
+				t.Fatalf("error should name RELAY_TRUSTED_PROXY_CIDRS, got %q", err)
+			}
+		})
+	}
+}
+
+func TestLoadRejectsTrustedProxySecretWithoutCIDRs(t *testing.T) {
+	_, err := config.Load(env(map[string]string{
+		"RELAY_DATABASE_URL":         "postgres://localhost/relay",
+		"RELAY_TRUSTED_PROXY_SECRET": "proxy-secret",
+	}))
+	if err == nil {
+		t.Fatal("want error when RELAY_TRUSTED_PROXY_SECRET is set without RELAY_TRUSTED_PROXY_CIDRS")
+	}
+	if !strings.Contains(err.Error(), "RELAY_TRUSTED_PROXY_SECRET") ||
+		!strings.Contains(err.Error(), "RELAY_TRUSTED_PROXY_CIDRS") {
+		t.Fatalf("error should name both proxy variables, got %q", err)
+	}
+}
+
+func TestLoadProxyOnlyAuthEnabled(t *testing.T) {
+	got, err := config.Load(env(map[string]string{
+		"RELAY_DATABASE_URL":        "postgres://localhost/relay",
+		"RELAY_INTERNAL_SECRET":     "internal-secret",
+		"RELAY_TRUSTED_PROXY_CIDRS": "10.0.0.0/8",
+	}))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if !got.AuthEnabled() {
+		t.Fatal("AuthEnabled = false, want true for proxy-only auth")
+	}
+	if got.OIDCIssuer != "" || got.OIDCAudience != "" {
+		t.Errorf("OIDC config = (%q, %q), want empty", got.OIDCIssuer, got.OIDCAudience)
+	}
+}
+
+func TestLoadProxyAuthRequiresInternalSecret(t *testing.T) {
+	_, err := config.Load(env(map[string]string{
+		"RELAY_DATABASE_URL":        "postgres://localhost/relay",
+		"RELAY_TRUSTED_PROXY_CIDRS": "10.0.0.0/8",
+	}))
+	if err == nil {
+		t.Fatal("want error when proxy auth is enabled without RELAY_INTERNAL_SECRET")
+	}
+	if !strings.Contains(err.Error(), "RELAY_INTERNAL_SECRET") {
+		t.Fatalf("error should mention RELAY_INTERNAL_SECRET, got %q", err)
+	}
 }
