@@ -144,6 +144,46 @@ func TestAuthStatusProxyAuthentication(t *testing.T) {
 	}
 }
 
+func TestAuthStatusExplicitCredentialPreventsProxyMethod(t *testing.T) {
+	const proxySecret = "expected-proxy-secret"
+	proxy := auth.NewProxyAuthenticator([]netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")}, proxySecret)
+	srv := api.NewServer(nil, nil, nil).
+		WithAuth(true, nil).
+		WithProxyAuth(proxy).
+		WithProxyLogoutURL("https://gateway.example.org/logout")
+	handler := api.NewHandler(nil, srv)
+
+	cases := []struct {
+		name  string
+		path  string
+		authz string
+	}{
+		{name: "authorization header", path: "/auth/status", authz: "Bearer explicit-token"},
+		{name: "token query parameter", path: "/auth/status?token=explicit-token"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, tc.path, nil)
+			req.RemoteAddr = "10.1.2.3:54321"
+			req.Header.Set(auth.HeaderProxySecret, proxySecret)
+			req.Header.Set(auth.HeaderProxyUser, "proxy-alice-sub")
+			req.Header.Set(auth.HeaderProxyPreferredUsername, "alice")
+			if tc.authz != "" {
+				req.Header.Set("Authorization", tc.authz)
+			}
+			w := httptest.NewRecorder()
+			handler.ServeHTTP(w, req)
+			status, raw := decodeAuthStatus(t, w)
+			if status.Authenticated || status.Method != "none" {
+				t.Fatalf("status = %+v, want authenticated false method none", status)
+			}
+			if _, ok := raw["proxyLogoutUrl"]; ok {
+				t.Fatalf("proxyLogoutUrl present with explicit credential: %v", raw)
+			}
+		})
+	}
+}
+
 func TestAuthStatusFailedProxyDoesNotFallBackToSession(t *testing.T) {
 	const sessionSecret = "internal-secret"
 	proxy := auth.NewProxyAuthenticator([]netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")}, "expected-proxy-secret")
