@@ -160,21 +160,23 @@ func newServeCommand() *cobra.Command {
 			}()
 			dispatcher.SetDirectRecovery(liveness.NewDataPlaneRecovery(dpManager))
 			if configPath := os.Getenv("RELAY_CONFIG"); configPath != "" {
-				if decCfg, err := declarative.LoadFile(configPath); err == nil {
-					if plan, err := declarative.Apply(ctx, s, decCfg); err != nil {
-						logger.Warn("failed to apply declarative config", "path", configPath, "error", err)
-					} else if plan != nil && len(plan.GeneratedKeys) > 0 {
-						logger.Warn("minted default API key during bootstrap; plaintext is not recoverable, set RELAY_API_KEY before startup or run 'relay apikey create'", "keys_count", len(plan.GeneratedKeys))
-					}
-					allApps, _ := s.Queries().ListAllApplications(ctx)
-					appMap := make(map[string]gen.Application)
-					for _, a := range allApps {
-						appMap[a.Name] = a
-					}
-					registerDeclarativeDataPlanes(logger, dpManager, decCfg.DataPlanes, appMap)
-				} else {
-					logger.Warn("failed to load declarative config for data plane", "path", configPath, "error", err)
+				decCfg, err := declarative.LoadFile(configPath)
+				if err != nil {
+					return fmt.Errorf("loading declarative config %q: %w", configPath, err)
 				}
+				plan, err := declarative.Apply(ctx, s, decCfg)
+				if err != nil {
+					return fmt.Errorf("applying declarative config %q: %w", configPath, err)
+				}
+				if plan != nil && len(plan.GeneratedKeys) > 0 {
+					logger.Warn("minted default API key during bootstrap; plaintext is not recoverable, set RELAY_API_KEY before startup or run 'relay apikey create'", "keys_count", len(plan.GeneratedKeys))
+				}
+				allApps, _ := s.Queries().ListAllApplications(ctx)
+				appMap := make(map[string]gen.Application)
+				for _, a := range allApps {
+					appMap[a.Name] = a
+				}
+				registerDeclarativeDataPlanes(logger, dpManager, decCfg.DataPlanes, appMap)
 			}
 			r.SetDataPlane(dpManager)
 

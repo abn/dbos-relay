@@ -10,12 +10,14 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/abn/relay/internal/api"
 	"github.com/abn/relay/internal/config"
+	"github.com/abn/relay/internal/store/gen"
 )
 
 func TestServeFlags(t *testing.T) {
@@ -346,6 +348,91 @@ func TestLogLevelPlumbingAnd4xxRequestID(t *testing.T) {
 			t.Errorf("expected log to contain status 404, got: %s", logOut)
 		}
 	})
+}
+
+func writeServeManifest(t *testing.T, content string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "relay.yaml")
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatalf("write manifest: %v", err)
+	}
+	return path
+}
+
+func executeServeWithManifest(t *testing.T, dbURL, manifestPath string) error {
+	t.Helper()
+	for _, key := range []string{
+		"RELAY_EMBEDDED",
+		"RELAY_INTERNAL_SECRET",
+		"RELAY_OIDC_ISSUER",
+		"RELAY_OIDC_AUDIENCE",
+		"RELAY_OIDC_CLIENT_ID",
+		"RELAY_OIDC_CLIENT_SECRET",
+		"RELAY_PUBLIC_URL",
+		"RELAY_TRUSTED_PROXY_CIDRS",
+		"RELAY_TRUSTED_PROXY_SECRET",
+		"RELAY_API_KEY",
+	} {
+		t.Setenv(key, "")
+	}
+	t.Setenv("RELAY_DATABASE_URL", dbURL)
+	t.Setenv("RELAY_CONFIG", manifestPath)
+	t.Setenv("RELAY_LISTEN_ADDR", "127.0.0.1:0")
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	cmd := newRootCommand()
+	buf := new(bytes.Buffer)
+	cmd.SetOut(buf)
+	cmd.SetErr(buf)
+	cmd.SetArgs([]string{"serve"})
+	return cmd.ExecuteContext(ctx)
+}
+
+func TestServeFailsWhenDeclarativeConfigCannotLoad(t *testing.T) {
+	dbURL, _ := newIdentityTestDB(t)
+	manifestPath := writeServeManifest(t, "version: \"2\"\norganisation: \"acme\"\n")
+
+	err := executeServeWithManifest(t, dbURL, manifestPath)
+	if err == nil {
+		t.Fatal("expected serve to fail when declarative config cannot be loaded")
+	}
+	if !strings.Contains(err.Error(), manifestPath) {
+		t.Fatalf("expected error to name config path %q, got: %v", manifestPath, err)
+	}
+	if !strings.Contains(err.Error(), "unsupported configuration version") {
+		t.Fatalf("expected error to include load cause, got: %v", err)
+	}
+}
+
+func TestServeFailsWhenDeclarativeConfigCannotApply(t *testing.T) {
+	dbURL, s := newIdentityTestDB(t)
+	ctx := context.Background()
+	owner, err := s.Queries().CreateOrganisation(ctx, "owner")
+	if err != nil {
+		t.Fatalf("create organisation: %v", err)
+	}
+	if _, err := s.Queries().CreateDomainClaim(ctx, gen.CreateDomainClaimParams{
+		OrganisationID: owner.ID,
+		Domain:         "example.org",
+	}); err != nil {
+		t.Fatalf("create domain claim: %v", err)
+	}
+	s.Close()
+
+	manifestPath := writeServeManifest(t, "version: \"1\"\norganisation: \"other\"\ndomain_claims:\n  - domain: \"example.org\"\n")
+
+	err = executeServeWithManifest(t, dbURL, manifestPath)
+	if err == nil {
+		t.Fatal("expected serve to fail when declarative config cannot be applied")
+	}
+	if !strings.Contains(err.Error(), manifestPath) {
+		t.Fatalf("expected error to name config path %q, got: %v", manifestPath, err)
+	}
+	if !strings.Contains(err.Error(), "already claimed by another organisation") {
+		t.Fatalf("expected error to include apply cause, got: %v", err)
+	}
 }
 
 func TestOpenStoreWithRetrySucceedsImmediately(t *testing.T) {
