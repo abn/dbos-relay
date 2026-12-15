@@ -39,8 +39,10 @@ Relay implements autoscaling policies and recommendations:
    both engines.
 2. **Executor-validated writes**: `PUT` validates the queue against a
    running executor before storing, matching upstream behaviour. The
-   queue must exist, must not be partitioned, and must have a worker
-   concurrency set.
+   queue must exist and must have a worker concurrency set. Partitioned
+   queues are accepted and sized by their queue-wide concurrency
+   parameters (`workerConcurrency` and `concurrency`); per-partition
+   limits are not considered.
 3. **Executor-computed recommendations**: backlog counts come from
    `list_queued_workflows` dispatch grouped by application version, and
    `desiredExecutors = ceil(queueDepth / workerConcurrency)`, capped by
@@ -65,6 +67,16 @@ Relay implements autoscaling policies and recommendations:
 
 The re-vendored OpenAPI document drops "not be partitioned" from the
 `AutoscalePolicy.queue` description and adds per-partition limits to
-`Queue`. Relay still rejects partitioned queues on write, which is
-stricter than the current contract; reconciling the two is tracked as an
-open divergence in [REST surface](../discovery/rest-surface.md).
+`Queue`. Relay still rejected partitioned queues on write, which was
+stricter than the current contract; reconciling the two was tracked as
+an open divergence in [REST surface](../discovery/rest-surface.md).
+
+## Addendum (2026-12-15)
+
+The rejection is removed and the decision rule is updated to allow
+partitioned queues, sized by queue-wide concurrency parameters
+(`workerConcurrency` and `concurrency`) with per-partition limits
+ignored, matching the public Conductor autoscaling docs
+([upstream autoscaling docs](https://docs.dbos.dev/production/autoscaling),
+confirmed 2026-12-15). The open divergence in [REST
+surface](../discovery/rest-surface.md) is resolved.

@@ -176,7 +176,7 @@ func TestAutoscalingPolicyLifecycle(t *testing.T) {
 		}
 	})
 
-	t.Run("put rejects partitioned queue", func(t *testing.T) {
+	t.Run("put accepts partitioned queue and stores it", func(t *testing.T) {
 		f := newAutoscaleFixture()
 		f.queue.PartitionQueue = true
 		srv := api.NewServer(f.router(), f.store(), nil)
@@ -187,11 +187,15 @@ func TestAutoscalingPolicyLifecycle(t *testing.T) {
 		if err != nil {
 			t.Fatalf("error: %v", err)
 		}
-		if rej, ok := resp.(gen.SetAutoscalingPolicydefaultApplicationProblemPlusJSONResponse); !ok || rej.StatusCode != http.StatusBadRequest {
-			t.Fatalf("expected 400, got %+v", resp)
+		ok, ok2 := resp.(gen.SetAutoscalingPolicy200JSONResponse)
+		if !ok2 {
+			t.Fatalf("expected 200, got %+v", resp)
 		}
-		if f.stored != nil {
-			t.Error("invalid policy must not be stored")
+		if ok.Policy.Queue != "orders" {
+			t.Errorf("unexpected echo: %+v", ok.Policy)
+		}
+		if f.stored == nil || f.stored.Queue != "orders" {
+			t.Errorf("policy not stored: %+v", f.stored)
 		}
 	})
 
@@ -591,6 +595,37 @@ func TestAutoscaleRecommendations(t *testing.T) {
 		recs, ok := resp.(gen.GetAutoscale200JSONResponse)
 		if !ok || len(recs) != 0 {
 			t.Fatalf("expected empty list, got %+v", resp)
+		}
+	})
+
+	t.Run("partitioned queue uses queue-wide concurrency, ignores per-partition limits", func(t *testing.T) {
+		f := newAutoscaleFixture()
+		f.queue.PartitionQueue = true
+		partitionConc := 2
+		f.queue.PartitionConcurrency = &partitionConc
+		global := 8
+		f.queue.Concurrency = &global
+		withBacklog(f)
+		maxOld := int64(5)
+		f.policy = &storegen.AutoscalingPolicy{ApplicationID: f.appID, Queue: "orders", MaxOldVersions: &maxOld}
+		srv := api.NewServer(f.router(), f.store(), nil)
+
+		resp, err := srv.GetAutoscale(context.Background(), gen.GetAutoscaleRequestObject{OrgName: "acme", AppName: "shop"})
+		if err != nil {
+			t.Fatalf("error: %v", err)
+		}
+		recs, ok := resp.(gen.GetAutoscale200JSONResponse)
+		if !ok || len(recs) != 2 {
+			t.Fatalf("expected 2 recommendations, got %+v", resp)
+		}
+		// Global concurrency 8 / workerConcurrency 4 = cap of 2.
+		// v1 depth 10 wants ceil(10/4)=3, capped to 2.
+		if recs[1].DesiredExecutors != 2 {
+			t.Errorf("v1 capped at ceil(8/4)=2, got %+v", recs[1])
+		}
+		// v2 depth 3 wants ceil(3/4)=1, stays 1 (latest minimum).
+		if recs[0].DesiredExecutors != 1 {
+			t.Errorf("v2 desired 1, got %+v", recs[0])
 		}
 	})
 

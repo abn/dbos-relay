@@ -349,9 +349,6 @@ func (s *Server) SetAutoscalingPolicy(ctx context.Context, request gen.SetAutosc
 			Body:       model,
 		}, nil
 	}
-	if queue.PartitionQueue {
-		return fail(http.StatusBadRequest, "Bad Request", fmt.Sprintf("queue %q is partitioned and cannot drive autoscaling", request.Body.Queue))
-	}
 	if queue.WorkerConcurrency == nil || *queue.WorkerConcurrency <= 0 {
 		return fail(http.StatusBadRequest, "Bad Request", fmt.Sprintf("queue %q has no worker concurrency set", request.Body.Queue))
 	}
