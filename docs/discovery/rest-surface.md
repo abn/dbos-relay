@@ -127,11 +127,13 @@ common identifiers and error models.
 
 2. **Application name (`appName`)**:
    * Minimum length: 3
-   * Maximum length: 30 in the REST path parameter schema (extending up to 256
-     characters in backend workflow contexts and version identifiers).
+   * Maximum length: 256 characters (raised from 30 in the 2026-09-30 contract;
+     Relay validates and stores names up to 256 characters).
    * Character pattern: `^[a-z0-9-_]+$`
-   * Combined regular expression: `^[a-z0-9-_]{3,30}$` (path parameter) and
-     `^[a-z0-9-_]{3,256}$` (general storage validation).
+   * Combined regular expression: `^[a-z0-9-_]{3,256}$` at the API layer
+     (Go validation, which supports the quantifier). The PostgreSQL check
+     constraint uses a character-set check plus a `char_length` range
+     instead, because PostgreSQL rejects regexp repetition counts above 255.
    * Allows lowercase alphanumeric characters, hyphens, and underscores.
 
 ### Error response format
@@ -240,8 +242,9 @@ or are deferred to later compatibility tiers:
      ([upstream autoscaling docs](https://docs.dbos.dev/production/autoscaling),
      confirmed 2026-12-15). The divergence is resolved.
 
-9. **Application name length**:
-   * The 2026-09-30 contract raises the `appName` path parameter maximum
-     length from 30 to 256. Relay's `validateAppName` still enforces 3 to
-     30 characters, so a name the contract accepts is rejected on
-     registration. Reconciling the two is an open question.
+9. **Application name length**: Resolved. Relay's `validateAppName` now
+    enforces 3 to 256 characters, matching the 2026-09-30 contract. The
+    PostgreSQL check constraint was widened to a character-set and length
+    check (`name ~ '^[a-z0-9-_]+$' AND char_length(name) BETWEEN 3 AND 256`)
+    and the SQLite constraint to `length(name) <= 256` via migration 0010.
+    The declarative validator already accepted 3-256.

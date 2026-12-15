@@ -24,7 +24,7 @@ import (
 
 var (
 	orgNameRegex = regexp.MustCompile(`^[a-z0-9_]{3,30}$`)
-	appNameRegex = regexp.MustCompile(`^[a-z0-9-_]{3,30}$`)
+	appNameRegex = regexp.MustCompile(`^[a-z0-9-_]{3,256}$`)
 )
 
 func validateOrgName(name string) error {
@@ -36,7 +36,7 @@ func validateOrgName(name string) error {
 
 func validateAppName(name string) error {
 	if !appNameRegex.MatchString(name) {
-		return fmt.Errorf("application name must be 3-30 characters and contain only lowercase alphanumeric characters, dashes, and underscores")
+		return fmt.Errorf("application name must be 3-256 characters and contain only lowercase alphanumeric characters, dashes, and underscores")
 	}
 	return nil
 }

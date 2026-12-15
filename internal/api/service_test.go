@@ -260,6 +260,14 @@ func (f *fakeQuerier) GetOrganisationByName(ctx context.Context, name string) (g
 	return gen.Organisation{}, errors.New("not found")
 }
 
+func (f *fakeQuerier) UpsertOrganisation(ctx context.Context, name string) (gen.Organisation, error) {
+	return gen.Organisation{ID: pgtype.UUID{Bytes: [16]byte{1}, Valid: true}, Name: name}, nil
+}
+
+func (f *fakeQuerier) UpsertApplication(ctx context.Context, arg gen.UpsertApplicationParams) (gen.Application, error) {
+	return gen.Application{ID: pgtype.UUID{Bytes: [16]byte{2}, Valid: true}, Name: arg.Name}, nil
+}
+
 func (f *fakeQuerier) GetOrganisationByID(ctx context.Context, id pgtype.UUID) (gen.Organisation, error) {
 	return gen.Organisation{ID: id, Name: "test-org"}, nil
 }
