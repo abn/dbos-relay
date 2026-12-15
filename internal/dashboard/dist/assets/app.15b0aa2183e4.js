@@ -202,7 +202,7 @@
     async listAPIKeys(orgName) {
       return this.request(`/v2/orgs/${encodeURIComponent(orgName)}/tokens`);
     }
-    async createAPIKey(orgName, name, permissions = ["*"], appNames = []) {
+    async createAPIKey(orgName, name, permissions = [], appNames = []) {
       return this.request(
         `/v2/orgs/${encodeURIComponent(orgName)}/tokens/${encodeURIComponent(name)}`,
         {
@@ -3069,7 +3069,7 @@
       const appScope = document.getElementById("new-key-app").value;
       const appNames = appScope ? [appScope] : [];
       try {
-        const res = await this.client.createAPIKey(this.orgName, name, ["*"], appNames);
+        const res = await this.client.createAPIKey(this.orgName, name, [], appNames);
         this.renderKeyCreatedModal(name, res.token);
       } catch (err) {
         this.showToast(`Failed to create key: ${err.message}`, "error");
