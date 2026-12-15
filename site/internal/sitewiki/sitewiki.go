@@ -7,6 +7,8 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	stdhtml "html"
+	"io/fs"
 	"os"
 	"path"
 	"path/filepath"
@@ -202,6 +204,7 @@ func (r *Renderer) load(root string) error {
 		"discovery":    "Discovery",
 		"adr":          "Decisions",
 		"contribution": "Contribution",
+		"logs":         "Documentation log entries",
 	}
 	order := []string{"", "usage", "manual", "architecture", "design", "protocol", "testing", "discovery", "adr", "contribution"}
 	// Add any dirs not in the canonical order, sorted.
@@ -276,11 +279,29 @@ func (r *Renderer) loadTopLevel(root string) error {
 
 func (r *Renderer) loadSection(dir, id, title string) (Section, error) {
 	sec := Section{ID: id, Title: title}
-	files, _ := filepath.Glob(filepath.Join(dir, "*.md"))
+	var files []string
+	err := filepath.WalkDir(dir, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".md") {
+			return nil
+		}
+		files = append(files, path)
+		return nil
+	})
+	if err != nil {
+		return sec, err
+	}
 	sort.Strings(files)
 	for _, f := range files {
-		base := strings.TrimSuffix(filepath.Base(f), ".md")
-		p, err := r.parsePage(id, id+"/"+base, f)
+		rel, err := filepath.Rel(dir, f)
+		if err != nil {
+			return sec, err
+		}
+		rel = filepath.ToSlash(rel)
+		slug := id + "/" + strings.TrimSuffix(rel, ".md")
+		p, err := r.parsePage(id, slug, f)
 		if err != nil {
 			return sec, err
 		}
@@ -295,6 +316,46 @@ func (r *Renderer) loadSection(dir, id, title string) (Section, error) {
 		}
 		return sec.Pages[i].Title < sec.Pages[j].Title
 	})
+	for i := range sec.Pages {
+		p := &sec.Pages[i]
+		if !strings.HasSuffix(p.Slug, "/index") {
+			continue
+		}
+		dirSlug := strings.TrimSuffix(p.Slug, "index")
+		// Nested directory indexes list their direct child pages. Top-level
+		// section indexes keep their hand-written content.
+		if strings.Count(strings.TrimSuffix(dirSlug, "/"), "/") < 1 {
+			continue
+		}
+		var children []Page
+		for _, other := range sec.Pages {
+			if other.Slug == p.Slug || !strings.HasPrefix(other.Slug, dirSlug) {
+				continue
+			}
+			rest := strings.TrimPrefix(other.Slug, dirSlug)
+			if rest == "" || strings.Contains(rest, "/") {
+				continue
+			}
+			children = append(children, other)
+		}
+		if len(children) == 0 {
+			continue
+		}
+		sort.Slice(children, func(i, j int) bool {
+			return children[i].Slug > children[j].Slug
+		})
+		var list strings.Builder
+		list.WriteString(`<ul class="page-list">`)
+		for _, child := range children {
+			childTitle := child.Title
+			if childTitle == "" {
+				childTitle = child.Slug
+			}
+			fmt.Fprintf(&list, `<li><a href="/wiki/%s.html">%s</a></li>`, child.Slug, stdhtml.EscapeString(childTitle))
+		}
+		list.WriteString(`</ul>`)
+		p.Body += list.String()
+	}
 	return sec, nil
 }
 
@@ -403,6 +464,10 @@ func linkPath(fromSlug, href string) string {
 		return href
 	}
 	dir := path.Dir(fromSlug)
+	if strings.HasSuffix(p, "/") {
+		target := path.Clean(path.Join(dir, p))
+		return "/wiki/" + target + "/index.html" + frag
+	}
 	target := path.Clean(path.Join(dir, p))
 	target = strings.TrimSuffix(target, ".md")
 	return "/wiki/" + target + ".html" + frag

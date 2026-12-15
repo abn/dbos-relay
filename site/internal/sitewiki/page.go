@@ -240,7 +240,7 @@ func (r *Renderer) sidebarHTML(activeSection, activeSlug string) string {
 	var b strings.Builder
 	b.WriteString(`<nav class="side" aria-label="Documentation navigation">`)
 	for _, sec := range r.sections {
-		if len(sec.Pages) == 0 {
+		if len(sec.Pages) == 0 || sec.ID == "logs" {
 			continue
 		}
 
