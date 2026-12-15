@@ -49,6 +49,10 @@ type Config struct {
 	// endpoint for trusted proxy sessions.
 	ProxyLogoutURL string
 
+	// AllowedAuthMethods restricts which HTTP authentication methods are
+	// accepted. An empty slice allows every method.
+	AllowedAuthMethods []auth.AuthMethod
+
 	// ExecutorDeadline bounds every request dispatched to an executor.
 	ExecutorDeadline time.Duration
 
@@ -63,6 +67,20 @@ type Config struct {
 // configured.
 func (c *Config) AuthEnabled() bool {
 	return c.OIDCIssuer != "" || len(c.TrustedProxyCIDRs) > 0
+}
+
+// AllowsAuthMethod reports whether method is permitted by RELAY_AUTH_METHODS.
+// An unset or empty list allows every method.
+func (c *Config) AllowsAuthMethod(method auth.AuthMethod) bool {
+	if c == nil || len(c.AllowedAuthMethods) == 0 {
+		return true
+	}
+	for _, allowed := range c.AllowedAuthMethods {
+		if allowed == method {
+			return true
+		}
+	}
+	return false
 }
 
 // IsEmbedded reports whether Relay is configured to run with an embedded SQLite engine.
@@ -146,6 +164,15 @@ func Load(getenv func(string) string) (*Config, error) {
 	}
 	if cfg.OIDCClientSecret != "" && cfg.OIDCClientID == "" {
 		problems = append(problems, errors.New("RELAY_OIDC_CLIENT_SECRET requires RELAY_OIDC_CLIENT_ID"))
+	}
+
+	rawAuthMethods := getenv("RELAY_AUTH_METHODS")
+	authMethods, authMethodProblems := parseAuthMethods(rawAuthMethods)
+	cfg.AllowedAuthMethods = authMethods
+	problems = append(problems, authMethodProblems...)
+	if len(authMethodProblems) == 0 && len(authMethods) > 0 &&
+		cfg.OIDCClientID != "" && !cfg.AllowsAuthMethod(auth.AuthMethodSession) {
+		problems = append(problems, errors.New("RELAY_AUTH_METHODS must include \"session\" when RELAY_OIDC_CLIENT_ID is set"))
 	}
 
 	proxySecretRaw := getenv("RELAY_TRUSTED_PROXY_SECRET")
@@ -248,6 +275,44 @@ func normalizeProxyLogoutURL(raw string) (string, error) {
 	}
 	u.Scheme = scheme
 	return u.String(), nil
+}
+
+var validAuthMethods = map[string]auth.AuthMethod{
+	string(auth.AuthMethodBearer):  auth.AuthMethodBearer,
+	string(auth.AuthMethodAPIKey):  auth.AuthMethodAPIKey,
+	string(auth.AuthMethodProxy):   auth.AuthMethodProxy,
+	string(auth.AuthMethodSession): auth.AuthMethodSession,
+}
+
+func parseAuthMethods(raw string) ([]auth.AuthMethod, []error) {
+	if raw == "" {
+		return nil, nil
+	}
+	if strings.TrimSpace(raw) == "" {
+		return nil, []error{errors.New("RELAY_AUTH_METHODS must not be whitespace-only")}
+	}
+	var methods []auth.AuthMethod
+	seen := make(map[auth.AuthMethod]struct{})
+	var problems []error
+	for _, part := range strings.Split(raw, ",") {
+		entry := strings.TrimSpace(part)
+		if entry == "" {
+			problems = append(problems, fmt.Errorf("RELAY_AUTH_METHODS contains an empty entry %q", entry))
+			continue
+		}
+		method, ok := validAuthMethods[entry]
+		if !ok {
+			problems = append(problems, fmt.Errorf("RELAY_AUTH_METHODS: unknown method %q", entry))
+			continue
+		}
+		if _, dup := seen[method]; dup {
+			problems = append(problems, fmt.Errorf("RELAY_AUTH_METHODS: duplicate method %q", entry))
+			continue
+		}
+		seen[method] = struct{}{}
+		methods = append(methods, method)
+	}
+	return methods, problems
 }
 
 func parseTrustedProxyCIDRs(raw string) ([]netip.Prefix, []error) {

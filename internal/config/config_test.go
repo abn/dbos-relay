@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/abn/relay/internal/auth"
 	"github.com/abn/relay/internal/config"
 )
 
@@ -503,5 +504,141 @@ func TestLoadRejectsClientSecretWithoutClientID(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "RELAY_OIDC_CLIENT_SECRET") {
 		t.Fatalf("error should mention RELAY_OIDC_CLIENT_SECRET, got %q", err)
+	}
+}
+
+func TestLoadRejectsInvalidAuthMethods(t *testing.T) {
+	cases := []struct {
+		name     string
+		value    string
+		contains string
+	}{
+		{name: "whitespace only", value: " \t\n", contains: "whitespace-only"},
+		{name: "trailing comma", value: "bearer,proxy,", contains: "empty entry"},
+		{name: "leading comma", value: ",bearer", contains: "empty entry"},
+		{name: "interior empty entry", value: "bearer,,proxy", contains: "empty entry"},
+		{name: "unknown method", value: "bearer,basic", contains: "basic"},
+		{name: "local is not configurable", value: "local", contains: "local"},
+		{name: "none is not configurable", value: "none", contains: "none"},
+		{name: "duplicate method", value: "bearer,proxy,bearer", contains: "bearer"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := config.Load(env(map[string]string{
+				"RELAY_DATABASE_URL":    "postgres://localhost/relay",
+				"RELAY_AUTH_METHODS":    tc.value,
+				"RELAY_INTERNAL_SECRET": "internal-secret",
+			}))
+			if err == nil {
+				t.Fatal("want error for malformed RELAY_AUTH_METHODS, got nil")
+			}
+			if !strings.Contains(err.Error(), "RELAY_AUTH_METHODS") {
+				t.Fatalf("error should name RELAY_AUTH_METHODS, got %q", err)
+			}
+			if !strings.Contains(err.Error(), tc.contains) {
+				t.Fatalf("error should name the offending entry %q, got %q", tc.contains, err)
+			}
+		})
+	}
+}
+
+func TestLoadOIDCClientIDRequiresSessionAuthMethod(t *testing.T) {
+	_, err := config.Load(env(map[string]string{
+		"RELAY_DATABASE_URL":    "postgres://localhost/relay",
+		"RELAY_INTERNAL_SECRET": "internal-secret",
+		"RELAY_OIDC_ISSUER":     "https://idp.example.org",
+		"RELAY_OIDC_AUDIENCE":   "relay-api",
+		"RELAY_OIDC_CLIENT_ID":  "relay-browser",
+		"RELAY_PUBLIC_URL":      "https://relay.example.org",
+		"RELAY_AUTH_METHODS":    "bearer,proxy",
+	}))
+	if err == nil {
+		t.Fatal("want error when browser login is configured without session auth method")
+	}
+	msg := err.Error()
+	if !strings.Contains(msg, "RELAY_AUTH_METHODS") ||
+		!strings.Contains(msg, "RELAY_OIDC_CLIENT_ID") ||
+		!strings.Contains(msg, "session") {
+		t.Fatalf("error should name RELAY_AUTH_METHODS, RELAY_OIDC_CLIENT_ID, and session, got %q", msg)
+	}
+}
+
+func TestLoadAuthMethodsDefaultAllowsAll(t *testing.T) {
+	cases := []struct {
+		name  string
+		pairs map[string]string
+	}{
+		{name: "unset", pairs: map[string]string{"RELAY_DATABASE_URL": "postgres://localhost/relay"}},
+		{name: "empty", pairs: map[string]string{"RELAY_DATABASE_URL": "postgres://localhost/relay", "RELAY_AUTH_METHODS": ""}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := config.Load(env(tc.pairs))
+			if err != nil {
+				t.Fatalf("Load: %v", err)
+			}
+			for _, method := range []auth.AuthMethod{
+				auth.AuthMethodBearer,
+				auth.AuthMethodAPIKey,
+				auth.AuthMethodProxy,
+				auth.AuthMethodSession,
+			} {
+				if !got.AllowsAuthMethod(method) {
+					t.Errorf("AllowsAuthMethod(%q) = false, want true by default", method)
+				}
+			}
+		})
+	}
+}
+
+func TestLoadAuthMethodsSubsetTrimsWhitespace(t *testing.T) {
+	got, err := config.Load(env(map[string]string{
+		"RELAY_DATABASE_URL":    "postgres://localhost/relay",
+		"RELAY_INTERNAL_SECRET": "internal-secret",
+		"RELAY_AUTH_METHODS":    " bearer , session ",
+	}))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	for _, method := range []auth.AuthMethod{auth.AuthMethodBearer, auth.AuthMethodSession} {
+		if !got.AllowsAuthMethod(method) {
+			t.Errorf("AllowsAuthMethod(%q) = false, want true", method)
+		}
+	}
+	for _, method := range []auth.AuthMethod{auth.AuthMethodAPIKey, auth.AuthMethodProxy} {
+		if got.AllowsAuthMethod(method) {
+			t.Errorf("AllowsAuthMethod(%q) = true, want false", method)
+		}
+	}
+}
+
+func TestLoadAuthMethodsAloneDoesNotEnableAuth(t *testing.T) {
+	got, err := config.Load(env(map[string]string{
+		"RELAY_DATABASE_URL": "postgres://localhost/relay",
+		"RELAY_AUTH_METHODS": "proxy",
+	}))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if got.AuthEnabled() {
+		t.Fatal("AuthEnabled = true, want false when only RELAY_AUTH_METHODS is set")
+	}
+}
+
+func TestLoadOIDCClientIDAllowsSessionAuthMethod(t *testing.T) {
+	got, err := config.Load(env(map[string]string{
+		"RELAY_DATABASE_URL":    "postgres://localhost/relay",
+		"RELAY_INTERNAL_SECRET": "internal-secret",
+		"RELAY_OIDC_ISSUER":     "https://idp.example.org",
+		"RELAY_OIDC_AUDIENCE":   "relay-api",
+		"RELAY_OIDC_CLIENT_ID":  "relay-browser",
+		"RELAY_PUBLIC_URL":      "https://relay.example.org",
+		"RELAY_AUTH_METHODS":    "bearer,session",
+	}))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if !got.AllowsAuthMethod(auth.AuthMethodSession) {
+		t.Fatal("AllowsAuthMethod(session) = false, want true")
 	}
 }
