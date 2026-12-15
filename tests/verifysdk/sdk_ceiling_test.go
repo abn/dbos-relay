@@ -18,7 +18,7 @@ import (
 // protocol it implements, so a sample application pinned above the ceiling
 // would quietly leave the supported window. This test fails when that happens.
 //
-// Evidence for each bound, all confirmed 2026-10-11:
+// Evidence for each bound:
 //
 //	Go         tag v1.6.0, commit 04337c15667adcdf5cc057be448ed9545d6f06d9 (2026-10-07),
 //	           proxy.golang.org @latest v1.6.0 at 2026-10-07T16:06:46Z; the tag still
@@ -28,14 +28,16 @@ import (
 //	TypeScript tag v5.2, commit 3f36908f58fd8b3079cbf5372203c7a2d0ba06cc (2026-09-29),
 //	           npm publish 2026-09-29T15:48:15.957Z at version 5.2.11, the latest
 //	           dist-tag; only 5.3.x preview and test builds are newer.
-//	Java       no ceiling: origin/main 85b3f0ed0458b72358fb7554bc20931bd61e7897
-//	           still carries the public connector package, so nothing is capped yet.
-//	           make watch/java-connector reports when that changes.
+//	Java       tag 1.2.0, commit 0f4fe187b20bd6f5f735d8f99d810aeb90b8314d (2026-10-01),
+//	           Maven Central upload 2026-10-01T17:31:04Z; the artifact still carries the
+//	           public dev/dbos/transact/conductor/ tree. Java 1.3.0 (2026-11-12) moved
+//	           the Conductor client to dev.dbos:transact-enterprise and removed the
+//	           public protocol package; 1.4.0 (2026-12-01) migrates to schema 130.
 var sdkCeilings = map[string]string{
 	"go":         "1.6.0",
 	"python":     "3.2.0",
 	"typescript": "5.2.11",
-	"java":       "",
+	"java":       "1.2.0",
 }
 
 const examplesDir = "../../examples"
@@ -170,7 +172,7 @@ func TestExampleSDKPinsWithinCeiling(t *testing.T) {
 		ceiling := sdkCeilings[language]
 
 		if ceiling == "" {
-			t.Logf("%s: pinned %s, no ceiling applies (the Java SDK still publishes the public Conductor connector)", language, pin)
+			t.Logf("%s: pinned %s, no ceiling applies", language, pin)
 			continue
 		}
 

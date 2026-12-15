@@ -16,9 +16,10 @@ Exit status is 0 when the connector is present at the recorded baseline and at
 the current ref, 1 when the watch itself fails, and 2 when the check could not
 run at all (git missing, clone failed).
 
-The baseline constants below were observed 2026-10-11. They are checked on
-every run, so a mistyped commit, path, or count fails the watch instead of
-quietly passing against nothing.
+The baseline constants below record Java tag 1.2.0, the last release whose
+public package carries the Conductor connector, observed 2026-12-15. They are
+checked on every run, so a mistyped commit, path, or count fails the watch
+instead of quietly passing against nothing.
 """
 
 from __future__ import annotations
@@ -31,10 +32,10 @@ import tempfile
 from pathlib import Path
 
 REPOSITORY = "https://github.com/dbos-inc/dbos-transact-java.git"
-BASELINE_COMMIT = "85b3f0ed0458b72358fb7554bc20931bd61e7897"
+BASELINE_COMMIT = "0f4fe187b20bd6f5f735d8f99d810aeb90b8314d"
 PACKAGE_PATH = "transact/src/main/java/dev/dbos/transact/conductor/"
-EXPECTED_FILES = 64
-OBSERVED = "2026-10-11"
+EXPECTED_FILES = 63
+OBSERVED = "2026-12-15"
 REF = "origin/main"
 
 DOCS_PAGE = "docs/usage/supported-sdks.md"

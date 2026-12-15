@@ -17,6 +17,9 @@ updates:
       timezone: "UTC"
     commit-message:
       prefix: "chore"
+    ignore:
+      # Pinned for the Direct-mode schema window; see ADR 0015.
+      - dependency-name: "github.com/dbos-inc/dbos-transact-golang"
 
   - package-ecosystem: "gomod"
     directory: "/site"
@@ -35,6 +38,9 @@ updates:
       timezone: "UTC"
     commit-message:
       prefix: "chore"
+    ignore:
+      # Pinned at the Attached-mode ceiling; see docs/usage/supported-sdks.md.
+      - dependency-name: "github.com/dbos-inc/dbos-transact-golang"
 
   - package-ecosystem: "npm"
     directory: "/console"
@@ -53,6 +59,9 @@ updates:
       timezone: "UTC"
     commit-message:
       prefix: "chore"
+    ignore:
+      # Pinned at the Attached-mode ceiling; see docs/usage/supported-sdks.md.
+      - dependency-name: "@dbos-inc/dbos-sdk"
 
   - package-ecosystem: "maven"
     directory: "/examples/java"
@@ -62,3 +71,6 @@ updates:
       timezone: "UTC"
     commit-message:
       prefix: "chore"
+    ignore:
+      # Pinned at the Attached-mode ceiling; see docs/usage/supported-sdks.md.
+      - dependency-name: "dev.dbos:transact"

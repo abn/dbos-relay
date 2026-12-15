@@ -667,7 +667,7 @@ func TestStoresPayloadsOutOfLine(t *testing.T) {
 		}
 	}
 	if storesPayloadsOutOfLine("Java") {
-		t.Error("Java has no split and no out-of-line payload tables at the pinned version")
+		t.Error("Java at the pinned 1.2.0 ceiling predates the out-of-line payload tables")
 	}
 }
 

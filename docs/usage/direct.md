@@ -253,6 +253,6 @@ only for applications configured with `integration: direct`.
 ## When to use Attached mode instead
 
 Use Attached mode for applications on SDK releases that still contain the
-public connector, for Java (schema 114 in release `1.2.0`), and when live
-executor telemetry is required. The two modes can run side by side; the
+public connector, for Java `1.2.0` and below (schema 114 in `1.2.0`), and when
+live executor telemetry is required. The two modes can run side by side; the
 manifest chooses per application.

@@ -36,7 +36,7 @@ The two boundaries are recorded here, with the evidence behind each one.
 | Go | `v1.6.0` and below | schema 123 through 125, through the Go client |
 | Python | `3.2.0` and below | schema 123 through 125, through the Go client |
 | TypeScript | `5.2.11` and below | schema 123 through 125, through the Go client |
-| Java | no ceiling yet; `1.2.0` is schema 114 | not yet; Java schema 114 uses Attached mode |
+| Java | `1.2.0` and below | not yet; Java `1.2.0` (schema 114) uses Attached mode |
 
 The Attached ceiling is an upper bound, not a recommendation. Any version at or
 below it works, including versions that predate it. An unmodified application
@@ -44,9 +44,11 @@ built against a supported Attached SDK connects to Relay by pointing its
 Conductor URL and key at Relay. No application code change is required; the
 connection settings change.
 
-Java `1.2.0` uses Attached mode. Its recovery path is covered by the dedicated
-Java recovery cell at schema 114; see
-[Migrating from Conductor](from-conductor.md) for the cutover checks.
+Java `1.2.0` is the last Attached release; `1.3.0` moved the Conductor client
+to the proprietary `dev.dbos:transact-enterprise` artifact. Java `1.2.0` uses
+Attached mode. Its recovery path is covered by the dedicated Java recovery cell
+at schema 114; see [Migrating from Conductor](from-conductor.md) for the cutover
+checks.
 
 The Direct window is a schema window, not an SDK window. Both post-split
 cohorts are covered: schema 123 (Go `v1.7.0`, Python `3.3.0`, TypeScript
@@ -57,26 +59,34 @@ the application uses Attached mode.
 
 ## Why the Attached ceiling exists
 
-Three SDKs removed the Conductor connector from the public package and moved it
-into a proprietary enterprise package. The split first shipped on 2026-10-15:
+All four SDKs removed the Conductor connector from the public package and moved
+it into a proprietary enterprise package. The split first shipped for Go,
+Python, and TypeScript on 2026-10-15, and for Java on 2026-11-12:
 
 | SDK | First post-split release | Current release | Public package after the split |
 |---|---|---|---|
 | Go | `v1.7.0` | `v1.8.0` | `dbos/enterprise.go` loader only |
 | Python | `3.3.0` | `3.4.0` | `dbos/_enterprise.py` loader only |
 | TypeScript | `5.3.0` | `5.4.0` | `dist/src/enterprise.js` loader only |
+| Java | `1.3.0` (2026-11-12) | `1.4.0` (2026-12-01) | Conductor client moved to `dev.dbos:transact-enterprise`; protocol package removed |
 
-The Python and npm packages publish under the DBOS Conductor Software
-License: `dbos-enterprise` `3.4.0` on PyPI and `@dbos-inc/dbos-enterprise`
-`5.4.0` on npm. The Go loader imports `go.dbos.dev/dbos-enterprise-go`, which
-Relay also does not inspect. Relay cannot test any of them, so it cannot promise
-that a post-split SDK connects to Relay in Attached mode.
+The Python, npm, and Java enterprise packages publish under the DBOS Conductor
+Software License: `dbos-enterprise` `3.4.0` on PyPI,
+`@dbos-inc/dbos-enterprise` `5.4.0` on npm, and
+`dev.dbos:transact-enterprise` `1.4.0` on Maven Central. The Go loader imports
+`go.dbos.dev/dbos-enterprise-go`, which Relay also does not inspect. Relay
+cannot test any of them, so it cannot promise that a post-split SDK connects to
+Relay in Attached mode.
 
-Java has no split. At the latest release, `1.2.0`, the whole
-`transact/src/main/java/dev/dbos/transact/conductor/` tree is still present and
-public. Java `1.2.0` is at system database schema 114. Java is the only SDK
-that still publishes the wire protocol in the open, which is why it keeps an
-Attached ceiling of none and why its connector is watched separately.
+Java `1.2.0` is the last release whose public `dev.dbos:transact` artifact
+carries the Conductor client and the
+`transact/src/main/java/dev/dbos/transact/conductor/` tree. It is at system
+database schema 114. Java `1.3.0` removed the Conductor client and the
+`conductor.protocol` package from the public artifact and moved the client to
+`dev.dbos:transact-enterprise`; it migrates schema 114 to 125. Java `1.4.0`
+migrates to schema 130 and requires `dev.dbos:transact-enterprise` 1.4.0 for
+Conductor. Java `1.2.0` is therefore the Attached ceiling, not the current
+upstream release.
 
 ## Why Direct mode exists
 
@@ -141,14 +151,23 @@ repository tag dates are the committer dates of the tagged commits.
 
 ### Java
 
-* The latest release tag is `1.2.0`, commit
-  `0f4fe187b20bd6f5f735d8f99d810aeb90b8314d`, tagged 2026-09-30. It carries
+* Tag `1.2.0` in `dbos-inc/dbos-transact-java`, commit
+  `0f4fe187b20bd6f5f735d8f99d810aeb90b8314d`, tagged 2026-10-01. Maven Central
+  uploaded the artifact at 2026-10-01T17:31:04Z. It carries
   `MINIMUM_SYSDB_VERSION` 111, a migration list ending at 114, and the full
   `transact/src/main/java/dev/dbos/transact/conductor/` tree with no enterprise
-  package anywhere in the tree.
-* Because there is no split commit, there is nothing to cap yet. A Java split
-  would remove the last public copy of the wire protocol and would make Java a
-  Direct mode candidate once its schema aligns with the Direct window.
+  package anywhere in the tree. It is the last release whose public artifact
+  carries the Conductor client and protocol package.
+* Tag `1.3.0`, commit `256fa72191960a9cefcdc2ac6208ca19f84a8d73`, tagged
+  2026-11-12. Maven Central uploaded the artifact at 2026-11-12T22:56:16Z. Its
+  release notes record that the Conductor client moved to
+  `dev.dbos:transact-enterprise` under the DBOS Conductor Software License,
+  that `dev.dbos.transact.conductor.Conductor` and the `conductor.protocol`
+  package were removed, and that the migration list ends at 125.
+* Tag `1.4.0`, commit `8b5587830cea7d32e685c457c5b252f99f9616b1`, tagged
+  2026-12-01. Maven Central uploaded the artifact at 2026-12-01T01:44:50Z. Its
+  migration list ends at 130, and Conductor requires
+  `dev.dbos:transact-enterprise` 1.4.0.
 
 ### Protocol pins
 
@@ -168,9 +187,10 @@ and live PostgreSQL tests. The multi-SDK matrix extension follows.
   above the ceiling recorded in this page. It reads files only, runs offline,
   and is part of `make test`.
 * `make watch/java-connector` runs `scripts/watch-java-connector.py`, which
-  clones the Java SDK and fails when the Conductor connector package is no
-  longer present at the recorded baseline. It needs network access, so it is
-  not part of `make check`; run it on a schedule or before a release.
+  clones the Java SDK and fails when the Conductor connector package has
+  disappeared from the current ref compared with the recorded baseline. It
+  needs network access, so it is not part of `make check`; run it on a schedule
+  or before a release.
 * The Direct mode tests run the real client against schema 123 and exercise
   read, control, schedule, and recovery without a connector. The cross-language
   suite runs Python `3.4.0` and TypeScript `5.4.0` at schema 125 against
@@ -190,9 +210,11 @@ For Attached mode:
 4. Keep the Attached sample applications at or below the new bound, and move
    any example that crosses it to Direct mode with the matching schema. Confirm
    each still builds.
-5. If the Java connector has moved, update the baseline in
-   `scripts/watch-java-connector.py` and record the new last-known-good commit
-   and file count.
+5. Record the new last-known-good commit and file count in
+   `scripts/watch-java-connector.py` when the Java connector moves. The current
+   baseline is Java `1.2.0` at commit
+   `0f4fe187b20bd6f5f735d8f99d810aeb90b8314d`, with 63 files under the
+   connector package.
 
 For Direct mode:
 
