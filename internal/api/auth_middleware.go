@@ -122,7 +122,12 @@ func AuthMiddleware(server *Server) func(http.Handler) http.Handler {
 			authenticatedBySession := false
 			var authMethod auth.AuthMethod
 			if authHeader == "" {
-				if server.trustedProxyRequest(r) {
+				switch {
+				case server.trustedProxyRequest(r):
+					if !server.allowsAuthMethod(auth.AuthMethodProxy) {
+						writeAuthMethodNotAllowed(w)
+						return
+					}
 					claims, err := server.proxy.Authenticate(r)
 					if err != nil {
 						detail := "Authorization header required"
@@ -158,11 +163,24 @@ func AuthMiddleware(server *Server) func(http.Handler) http.Handler {
 						return
 					}
 					authMethod = auth.AuthMethodProxy
-				} else if sessionIdentity, ok := server.authenticateSession(r); ok {
-					identity = sessionIdentity
-					authenticatedBySession = true
-					authMethod = auth.AuthMethodSession
-				} else {
+				case server.allowsAuthMethod(auth.AuthMethodSession):
+					if sessionIdentity, ok := server.authenticateSession(r); ok {
+						identity = sessionIdentity
+						authenticatedBySession = true
+						authMethod = auth.AuthMethodSession
+					} else {
+						problem.Write(w, &problem.Problem{
+							Type:   "about:blank",
+							Title:  "Unauthorized",
+							Status: http.StatusUnauthorized,
+							Detail: "Authorization header required",
+						})
+						return
+					}
+				case server.hasValidSessionCookie(r):
+					writeAuthMethodNotAllowed(w)
+					return
+				default:
 					problem.Write(w, &problem.Problem{
 						Type:   "about:blank",
 						Title:  "Unauthorized",
@@ -187,6 +205,10 @@ func AuthMiddleware(server *Server) func(http.Handler) http.Handler {
 
 				// API Key path (starts with dbos_)
 				if strings.HasPrefix(token, auth.KeyPrefix) {
+					if !server.allowsAuthMethod(auth.AuthMethodAPIKey) {
+						writeAuthMethodNotAllowed(w)
+						return
+					}
 					lookup := auth.Lookup(token)
 					keyRec, err := server.store.GetAPIKeyByLookup(r.Context(), lookup)
 					if err != nil || !auth.AuthenticateKey(token, keyRec.KeyHash) {
@@ -222,6 +244,10 @@ func AuthMiddleware(server *Server) func(http.Handler) http.Handler {
 					}
 					authMethod = auth.AuthMethodAPIKey
 				} else {
+					if !server.allowsAuthMethod(auth.AuthMethodBearer) {
+						writeAuthMethodNotAllowed(w)
+						return
+					}
 					// OIDC JWT path
 					val, ok := server.validator.(auth.Validator)
 					if !ok || val == nil {
@@ -448,6 +474,15 @@ func AuthMiddleware(server *Server) func(http.Handler) http.Handler {
 			next.ServeHTTP(w, r.WithContext(ctx))
 		})
 	}
+}
+
+func writeAuthMethodNotAllowed(w http.ResponseWriter) {
+	problem.Write(w, &problem.Problem{
+		Type:   "about:blank",
+		Title:  "Unauthorized",
+		Status: http.StatusUnauthorized,
+		Detail: "Authentication method not allowed",
+	})
 }
 
 func requestHasProxyHeaders(r *http.Request) bool {

@@ -66,16 +66,17 @@ type StoreReader interface {
 
 // Server implements gen.StrictServerInterface.
 type Server struct {
-	router         router.Router
-	store          StoreReader
-	logger         *slog.Logger
-	authEnabled    bool
-	validator      any
-	proxy          *auth.ProxyAuthenticator
-	proxyLogoutURL string
-	browserLogin   *BrowserLoginConfig
-	orgSecrets     sync.Map
-	broadcaster    *EventBroadcaster
+	router             router.Router
+	store              StoreReader
+	logger             *slog.Logger
+	authEnabled        bool
+	validator          any
+	proxy              *auth.ProxyAuthenticator
+	proxyLogoutURL     string
+	browserLogin       *BrowserLoginConfig
+	allowedAuthMethods []auth.AuthMethod
+	orgSecrets         sync.Map
+	broadcaster        *EventBroadcaster
 }
 
 // NewServer creates a new API server instance.
@@ -122,6 +123,25 @@ func (s *Server) WithProxyAuth(proxy *auth.ProxyAuthenticator) *Server {
 func (s *Server) WithProxyLogoutURL(rawURL string) *Server {
 	s.proxyLogoutURL = rawURL
 	return s
+}
+
+// WithAllowedAuthMethods restricts which HTTP authentication methods the
+// server accepts. An empty slice allows every method.
+func (s *Server) WithAllowedAuthMethods(methods []auth.AuthMethod) *Server {
+	s.allowedAuthMethods = append([]auth.AuthMethod(nil), methods...)
+	return s
+}
+
+func (s *Server) allowsAuthMethod(method auth.AuthMethod) bool {
+	if s == nil || len(s.allowedAuthMethods) == 0 {
+		return true
+	}
+	for _, allowed := range s.allowedAuthMethods {
+		if allowed == method {
+			return true
+		}
+	}
+	return false
 }
 
 // trustedProxyRequest reports whether a request should be evaluated as a

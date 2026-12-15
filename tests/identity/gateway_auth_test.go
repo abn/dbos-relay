@@ -500,3 +500,97 @@ func TestGatewayAuth_HeadersCannotBypassOrgMembership(t *testing.T) {
 		t.Fatalf("status = %d, want 403: %s", rec.Code, rec.Body.String())
 	}
 }
+
+func setupGatewayHandlerWithAllowlist(store *memoryStore, validator any, proxy *auth.ProxyAuthenticator, methods []auth.AuthMethod) http.Handler {
+	srv := api.NewServer(&dummyRouter{}, store, slog.Default()).
+		WithAllowedAuthMethods(methods)
+	srv.WithAuth(true, validator)
+	if proxy != nil {
+		srv.WithProxyAuth(proxy)
+	}
+	return api.NewHandler(store, srv)
+}
+
+func TestGatewayAuth_AllowlistProxyRejectsExplicitCredentials(t *testing.T) {
+	store := newMemoryStore()
+	proxy := auth.NewProxyAuthenticator([]netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")}, "")
+	handler := setupGatewayHandlerWithAllowlist(store, nil, proxy, []auth.AuthMethod{auth.AuthMethodProxy})
+
+	allowed := gatewayRequest(handler, http.MethodGet, "/v2/users/me", "10.1.2.3:54321", map[string]string{
+		auth.HeaderProxyUser:              "proxy-allow-sub",
+		auth.HeaderProxyEmail:             "allow@example.org",
+		auth.HeaderProxyPreferredUsername: "allowed",
+	})
+	if profile := decodeGatewayProfile(t, allowed); profile.Name != "allowed" {
+		t.Errorf("Name = %q, want allowed", profile.Name)
+	}
+
+	cases := []struct {
+		name    string
+		path    string
+		headers map[string]string
+	}{
+		{
+			name: "authorization api key",
+			path: "/v2/users/me",
+			headers: map[string]string{
+				"Authorization": "Bearer dbos_invalid_api_key",
+			},
+		},
+		{
+			name: "authorization bearer token",
+			path: "/v2/users/me",
+			headers: map[string]string{
+				"Authorization": "Bearer opaque-token",
+			},
+		},
+		{
+			name:    "query token",
+			path:    "/v2/users/me?token=opaque-token",
+			headers: map[string]string{},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			headers := map[string]string{
+				auth.HeaderProxyUser:              "proxy-spoof-sub",
+				auth.HeaderProxyEmail:             "spoof@example.org",
+				auth.HeaderProxyPreferredUsername: "spoof",
+			}
+			for key, value := range tc.headers {
+				headers[key] = value
+			}
+			rec := gatewayRequest(handler, http.MethodGet, tc.path, "10.1.2.3:54321", headers)
+			if rec.Code != http.StatusUnauthorized {
+				t.Fatalf("status = %d, want 401: %s", rec.Code, rec.Body.String())
+			}
+			if !strings.Contains(rec.Body.String(), "Authentication method not allowed") {
+				t.Fatalf("body = %s, want Authentication method not allowed", rec.Body.String())
+			}
+			if _, err := store.GetUserBySubject(context.Background(), "proxy-spoof-sub"); err == nil {
+				t.Fatal("disallowed explicit credential fell back to proxy identity provisioning")
+			}
+		})
+	}
+}
+
+func TestGatewayAuth_AllowlistDisallowedProxyRejectsWithoutProvisioning(t *testing.T) {
+	store := newMemoryStore()
+	proxy := auth.NewProxyAuthenticator([]netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")}, "")
+	handler := setupGatewayHandlerWithAllowlist(store, nil, proxy, []auth.AuthMethod{auth.AuthMethodBearer})
+
+	rec := gatewayRequest(handler, http.MethodGet, "/v2/users/me", "10.1.2.3:54321", map[string]string{
+		auth.HeaderProxyUser:              "proxy-blocked-sub",
+		auth.HeaderProxyEmail:             "blocked@example.org",
+		auth.HeaderProxyPreferredUsername: "blocked",
+	})
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("status = %d, want 401: %s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "Authentication method not allowed") {
+		t.Fatalf("body = %s, want Authentication method not allowed", rec.Body.String())
+	}
+	if _, err := store.GetUserBySubject(context.Background(), "proxy-blocked-sub"); err == nil {
+		t.Fatal("disallowed proxy request provisioned a user")
+	}
+}
