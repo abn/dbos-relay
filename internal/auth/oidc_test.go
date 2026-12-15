@@ -49,8 +49,11 @@ func newMockOIDCServerWithSigners(t *testing.T, signers []*mockSigner, extraKeys
 	mux.HandleFunc("/.well-known/openid-configuration", func(w http.ResponseWriter, r *http.Request) {
 		base := "http://" + r.Host
 		_ = json.NewEncoder(w).Encode(map[string]string{
-			"issuer":   base,
-			"jwks_uri": base + "/jwks.json",
+			"issuer":                 base,
+			"jwks_uri":               base + "/jwks.json",
+			"authorization_endpoint": base + "/oauth/authorize",
+			"token_endpoint":         base + "/oauth/token",
+			"end_session_endpoint":   base + "/oauth/logout",
 		})
 	})
 
@@ -258,6 +261,32 @@ func validClaims(issuer string) map[string]any {
 	}
 }
 
+func TestOIDCValidator_DiscoveryEndpoints(t *testing.T) {
+	mock := newMockOIDCServer(t)
+	validator := auth.NewOIDCValidator(mock.server.URL, "test-audience", mock.server.Client())
+
+	if err := validator.Init(context.Background()); err != nil {
+		t.Fatalf("Init failed: %v", err)
+	}
+	if got := validator.Issuer(); got != mock.server.URL {
+		t.Errorf("Issuer() = %q, want %q", got, mock.server.URL)
+	}
+	if got, want := validator.AuthorizationEndpoint(), mock.server.URL+"/oauth/authorize"; got != want {
+		t.Errorf("AuthorizationEndpoint() = %q, want %q", got, want)
+	}
+	if got, want := validator.TokenEndpoint(), mock.server.URL+"/oauth/token"; got != want {
+		t.Errorf("TokenEndpoint() = %q, want %q", got, want)
+	}
+	if got, want := validator.EndSessionEndpoint(), mock.server.URL+"/oauth/logout"; got != want {
+		t.Errorf("EndSessionEndpoint() = %q, want %q", got, want)
+	}
+
+	var nilValidator *auth.OIDCValidator
+	if nilValidator.Issuer() != "" || nilValidator.AuthorizationEndpoint() != "" || nilValidator.TokenEndpoint() != "" || nilValidator.EndSessionEndpoint() != "" {
+		t.Fatal("nil validator getters should return empty strings")
+	}
+}
+
 func TestOIDCValidator_ValidToken(t *testing.T) {
 	mock := newMockOIDCServer(t)
 	validator := auth.NewOIDCValidator(mock.server.URL, "test-audience", mock.server.Client())
@@ -355,6 +384,51 @@ func TestOIDCValidator_FailClosedOnUnavailableJWKS(t *testing.T) {
 	_, err := validator.Validate(context.Background(), "eyJhbGciOiJSUzI1NiIsImtpZCI6IjEifQ.eyJzdWIiOiIxIn0.c2ln")
 	if err == nil {
 		t.Fatal("expected validation to fail closed when JWKS is unreachable")
+	}
+}
+
+func TestOIDCValidator_RejectsMissingOrEmptySubject(t *testing.T) {
+	mock := newMockOIDCServer(t)
+	validator := auth.NewOIDCValidator(mock.server.URL, "test-audience", mock.server.Client())
+
+	cases := []struct {
+		name   string
+		claims map[string]any
+	}{
+		{
+			name: "missing subject",
+			claims: map[string]any{
+				"iss": mock.server.URL,
+				"aud": "test-audience",
+				"exp": time.Now().Add(time.Hour).Unix(),
+			},
+		},
+		{
+			name: "empty subject",
+			claims: map[string]any{
+				"sub": "",
+				"iss": mock.server.URL,
+				"aud": "test-audience",
+				"exp": time.Now().Add(time.Hour).Unix(),
+			},
+		},
+		{
+			name: "whitespace subject",
+			claims: map[string]any{
+				"sub": "   ",
+				"iss": mock.server.URL,
+				"aud": "test-audience",
+				"exp": time.Now().Add(time.Hour).Unix(),
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			token := mock.mintToken(t, tc.claims)
+			if _, err := validator.Validate(context.Background(), token); !errors.Is(err, auth.ErrInvalidToken) {
+				t.Fatalf("Validate error = %v, want ErrInvalidToken", err)
+			}
+		})
 	}
 }
 

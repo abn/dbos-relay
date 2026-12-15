@@ -6,8 +6,11 @@ import (
 	"fmt"
 	"log/slog"
 	"net/netip"
+	"net/url"
 	"strings"
 	"time"
+
+	"github.com/abn/relay/internal/auth"
 )
 
 // Config is the fully validated server configuration.
@@ -23,11 +26,15 @@ type Config struct {
 	AdvertiseAddress string
 	InternalSecret   string
 
-	// OIDCIssuer, OIDCAudience, and OIDCClientID configure the identity provider.
-	// When OIDCIssuer is set, bearer tokens are validated against it.
-	OIDCIssuer   string
-	OIDCAudience string
-	OIDCClientID string
+	// OIDCIssuer, OIDCAudience, OIDCClientID, and OIDCClientSecret configure the
+	// identity provider. When OIDCIssuer is set, bearer tokens are validated
+	// against it. When OIDCClientID is set, browser login is enabled with that
+	// client, validating ID tokens against the login client ID.
+	OIDCIssuer       string
+	OIDCAudience     string
+	OIDCClientID     string
+	OIDCClientSecret string
+	PublicURL        string
 
 	// TrustedProxyCIDRs enables trusted reverse-proxy identity headers when
 	// non-empty. Only requests whose remote address matches one of the
@@ -93,6 +100,7 @@ func Load(getenv func(string) string) (*Config, error) {
 		OIDCIssuer:       getenv("RELAY_OIDC_ISSUER"),
 		OIDCAudience:     getenv("RELAY_OIDC_AUDIENCE"),
 		OIDCClientID:     getenv("RELAY_OIDC_CLIENT_ID"),
+		OIDCClientSecret: getenv("RELAY_OIDC_CLIENT_SECRET"),
 		ExecutorDeadline: defaultExecutorDeadline,
 		LogLevel:         slog.LevelInfo,
 		TLSCertFile:      getenv("RELAY_TLS_CERT_FILE"),
@@ -112,6 +120,28 @@ func Load(getenv func(string) string) (*Config, error) {
 
 	if cfg.OIDCIssuer != "" && cfg.OIDCAudience == "" {
 		problems = append(problems, errors.New("RELAY_OIDC_AUDIENCE is required when RELAY_OIDC_ISSUER is set"))
+	}
+
+	publicURLRaw := strings.TrimSpace(getenv("RELAY_PUBLIC_URL"))
+	if publicURLRaw != "" {
+		canonical, err := normalizePublicURL(publicURLRaw)
+		if err != nil {
+			problems = append(problems, err)
+		} else {
+			cfg.PublicURL = canonical
+		}
+	}
+
+	if cfg.OIDCClientID != "" {
+		if cfg.OIDCIssuer == "" {
+			problems = append(problems, errors.New("RELAY_OIDC_ISSUER is required when RELAY_OIDC_CLIENT_ID is set"))
+		}
+		if publicURLRaw == "" {
+			problems = append(problems, errors.New("RELAY_PUBLIC_URL is required when RELAY_OIDC_CLIENT_ID is set"))
+		}
+	}
+	if cfg.OIDCClientSecret != "" && cfg.OIDCClientID == "" {
+		problems = append(problems, errors.New("RELAY_OIDC_CLIENT_SECRET requires RELAY_OIDC_CLIENT_ID"))
 	}
 
 	proxySecretRaw := getenv("RELAY_TRUSTED_PROXY_SECRET")
@@ -160,6 +190,26 @@ func Load(getenv func(string) string) (*Config, error) {
 		return nil, errors.Join(problems...)
 	}
 	return cfg, nil
+}
+
+func normalizePublicURL(raw string) (string, error) {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return "", fmt.Errorf("RELAY_PUBLIC_URL: %w", err)
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return "", errors.New("RELAY_PUBLIC_URL must use http or https")
+	}
+	if u.Host == "" {
+		return "", errors.New("RELAY_PUBLIC_URL must include a host")
+	}
+	if u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || strings.Contains(raw, "#") {
+		return "", errors.New("RELAY_PUBLIC_URL must not include a query or fragment")
+	}
+	u.Scheme = scheme
+	u.Host = auth.CanonicalURLHost(u)
+	return strings.TrimRight(u.String(), "/"), nil
 }
 
 func parseTrustedProxyCIDRs(raw string) ([]netip.Prefix, []error) {

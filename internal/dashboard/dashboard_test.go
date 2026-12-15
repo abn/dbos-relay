@@ -160,6 +160,34 @@ func TestDashboardBundleLabelsOpaquePayloads(t *testing.T) {
 	}
 }
 
+func TestDashboardBundleIncludesBrowserLogin(t *testing.T) {
+	handler := dashboard.Handler(nil)
+	jsPath := fingerprintedAsset(t, handler, "js")
+
+	req := httptest.NewRequest(http.MethodGet, jsPath, nil)
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected %s status 200, got %d", jsPath, w.Code)
+	}
+
+	body := w.Body.String()
+	for _, want := range []string{
+		"Sign in with SSO",
+		"Sign out failed",
+		"/auth/status",
+		"/auth/login?return_to=",
+		"/auth/logout",
+		"loginEnabled",
+		"getAuthStatus",
+		"same-origin",
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("expected the dashboard bundle to contain browser login marker %q", want)
+		}
+	}
+}
+
 func TestMissingAssetReturns404(t *testing.T) {
 	handler := dashboard.Handler(nil)
 
@@ -214,6 +242,10 @@ func TestAPIRoutesPassThrough(t *testing.T) {
 	apiPaths := []string{
 		"/v2/orgs/default/apps",
 		"/v1/metrics",
+		"/auth/status",
+		"/auth/login",
+		"/auth/callback",
+		"/auth/logout",
 		"/healthz",
 		"/openapi.json",
 		"/docs",

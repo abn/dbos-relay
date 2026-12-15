@@ -61,9 +61,20 @@ To connect Relay to this test provider, set the following environment variables:
 
 ```bash
 export RELAY_AUTH_ENABLED=true
+export RELAY_INTERNAL_SECRET="replace-with-a-strong-random-secret"
 export RELAY_OIDC_ISSUER="http://localhost:5556/dex"
 export RELAY_OIDC_AUDIENCE="relay-client"
 ```
+
+For browser login in the dashboard, enable the OIDC authorization-code flow with PKCE and register `http://localhost:8090/auth/callback` (or `http://127.0.0.1:8090/auth/callback`) with the provider. The test stack config already includes both redirect URIs:
+
+```bash
+export RELAY_OIDC_CLIENT_ID="relay-client"
+export RELAY_OIDC_CLIENT_SECRET="relay-client-secret"
+export RELAY_PUBLIC_URL="http://localhost:8090"
+```
+
+`RELAY_OIDC_CLIENT_SECRET` is optional for public clients. Browser login validates the returned ID token against `RELAY_OIDC_CLIENT_ID` with nonce and PKCE checks, so the client ID can differ from `RELAY_OIDC_AUDIENCE` used for bearer tokens. Sessions use a signed `relay_session` cookie, and `POST /auth/logout` clears it when sent with an `Origin` header matching `RELAY_PUBLIC_URL`. State-changing browser requests authenticated by the session cookie must send the same matching `Origin` header. This local stack uses an HTTP issuer, so HTTP discovery endpoints are accepted; an HTTPS issuer requires HTTPS authorization and token endpoints.
 
 ## Gateway integration
 

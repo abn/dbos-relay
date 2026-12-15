@@ -182,6 +182,11 @@ func NewHandler(db Pinger, server *Server) http.Handler {
 	})
 
 	if server != nil {
+		mux.HandleFunc("GET /auth/status", server.handleAuthStatus)
+		mux.HandleFunc("GET /auth/login", server.handleAuthLogin)
+		mux.HandleFunc("GET /auth/callback", server.handleAuthCallback)
+		mux.HandleFunc("POST /auth/logout", server.handleAuthLogout)
+
 		needsAttentionHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			orgName := r.PathValue("orgName")
 			appName := r.PathValue("appName")

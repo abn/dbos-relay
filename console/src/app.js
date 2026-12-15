@@ -9,6 +9,8 @@ class DashboardApp {
   constructor() {
     this.apiKey = sessionStorage.getItem("relay_api_key") || null;
     this.client = new ApiClient("", this.apiKey);
+    this.loginEnabled = false;
+    this.authenticated = false;
     this.currentRoute = "fleet";
     this.orgName = localStorage.getItem("relay_selected_org") || "default";
     this.organizations = [];
@@ -80,6 +82,23 @@ class DashboardApp {
     return msg.includes("no live executor") || msg.includes("no executors available");
   }
 
+  getLoginUrl() {
+    const path = window.location.pathname || "/";
+    const returnTo = `${path}${window.location.search || ""}${window.location.hash || ""}`;
+    return `/auth/login?return_to=${encodeURIComponent(returnTo)}`;
+  }
+
+  async loadAuthStatus() {
+    try {
+      const status = await this.client.getAuthStatus();
+      this.loginEnabled = Boolean(status && status.loginEnabled);
+      this.authenticated = Boolean(status && status.authenticated);
+    } catch {
+      this.loginEnabled = false;
+      this.authenticated = false;
+    }
+  }
+
   submitSignIn(token) {
     this.setApiKey(token || null);
     this.closeModal();
@@ -91,11 +110,21 @@ class DashboardApp {
     this.loadOrganizations().finally(() => this.render());
   }
 
-  signOut() {
+  async signOut() {
+    try {
+      await this.client.logout();
+    } catch {
+      this.setApiKey(null);
+      await this.loadAuthStatus();
+      this.closeModal();
+      this.showToast("Sign out failed. The browser session may still be active.", "error");
+      this.loadOrganizations().finally(() => this.render());
+      return;
+    }
     this.setApiKey(null);
+    this.authenticated = false;
     this.closeModal();
-    this.showToast("Signed out. Using unauthenticated public access", "info");
-    this.loadOrganizations().finally(() => this.render());
+    window.location.reload();
   }
 
   showToast(message, type = "info") {
@@ -192,8 +221,16 @@ class DashboardApp {
         </div>
         <div class="card-body">
           <p style="margin-bottom: 12px; color: var(--muted);">
-            This Relay instance requires an API key or bearer token to ${escapeHtml(actionName)}.
+            This Relay instance requires authentication to ${escapeHtml(actionName)}.
           </p>
+          ${this.loginEnabled ? `
+            <div style="margin-bottom: 16px;">
+              <a class="btn btn-sm btn-primary" href="${escapeHtml(this.getLoginUrl())}">Sign in with SSO</a>
+            </div>
+            <p style="margin-bottom: 12px; color: var(--muted);">
+              Or paste an API key or bearer token below.
+            </p>
+          ` : ""}
           <div class="form-field" style="max-width: 480px;">
             <label class="form-label" for="auth-key-input">API Key / Bearer Token</label>
             <input type="password" id="auth-key-input" class="input-text" placeholder="dbos_sec_... or JWT token" value="${escapeHtml(this.apiKey || "")}">
@@ -292,9 +329,18 @@ class DashboardApp {
             </button>
           </div>
           <div class="modal-body">
-            <p style="font-size: 13px; color: var(--muted); margin-bottom: 12px;">
-              Provide an API key or OIDC bearer token to authenticate with the Relay control plane.
-            </p>
+            ${this.loginEnabled ? `
+              <div style="margin-bottom: 16px;">
+                <a class="btn btn-sm btn-primary" href="${escapeHtml(this.getLoginUrl())}">Sign in with SSO</a>
+              </div>
+              <p style="font-size: 13px; color: var(--muted); margin-bottom: 12px;">
+                Or provide an API key or OIDC bearer token to authenticate with the Relay control plane.
+              </p>
+            ` : `
+              <p style="font-size: 13px; color: var(--muted); margin-bottom: 12px;">
+                Provide an API key or OIDC bearer token to authenticate with the Relay control plane.
+              </p>
+            `}
             <div class="form-field">
               <label class="form-label" for="modal-auth-key-input">API Key / Bearer Token</label>
               <input type="password" id="modal-auth-key-input" class="input-text" placeholder="dbos_sec_... or JWT token" value="${escapeHtml(this.apiKey || "")}">
@@ -469,6 +515,7 @@ class DashboardApp {
       }
     });
 
+    await this.loadAuthStatus();
     await this.loadOrganizations();
     await this.loadApplications();
     if (appParam && this.apps.some(a => a.name === appParam)) {
@@ -672,7 +719,7 @@ class DashboardApp {
   }
 
   renderTopHeader() {
-    const hasKey = Boolean(this.apiKey);
+    const hasAuth = Boolean(this.apiKey) || this.authenticated;
     return `
       <header class="top-header">
         <div class="header-left">
@@ -721,10 +768,10 @@ class DashboardApp {
             <span>Refresh</span>
             <span class="hotkey-badge">R</span>
           </button>
-          ${hasKey ? `
-            <button class="btn btn-xs btn-secondary" type="button" data-action="signOut" title="Clear saved credential">Sign out</button>
+          ${hasAuth ? `
+            <button class="btn btn-xs btn-secondary" type="button" data-action="signOut" title="Sign out">Sign out</button>
           ` : `
-            <button class="btn btn-xs btn-primary" type="button" data-action="openSignIn" title="Set API key or bearer token">Sign in</button>
+            <button class="btn btn-xs btn-primary" type="button" data-action="openSignIn" title="Sign in">Sign in</button>
           `}
         </div>
       </header>

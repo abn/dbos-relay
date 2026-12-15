@@ -133,19 +133,7 @@ func provisionIdentity(ctx context.Context, store StoreReader, claims *auth.Clai
 
 	enrolDomainClaim(ctx, store, user, claims)
 
-	var orgName, roleName string
-	primaryOrg, err := resolvePrimaryOrganisation(ctx, store, user)
-	if err != nil || primaryOrg.Name == "" {
-		pOrgName, err := resolvePersonalOrg(ctx, store, user)
-		if err == nil {
-			orgName = pOrgName
-			roleName = auth.RoleAdmin
-		}
-	} else {
-		orgName = primaryOrg.Name
-		roleName = primaryOrg.RoleName
-	}
-
+	orgName, roleName := resolveIdentityOrgRole(ctx, store, user)
 	return &auth.UserIdentity{
 		Subject:  claims.Subject,
 		Username: user.Username,
@@ -155,6 +143,21 @@ func provisionIdentity(ctx context.Context, store StoreReader, claims *auth.Clai
 		Role:     roleName,
 		Token:    token,
 	}, nil
+}
+
+// resolveIdentityOrgRole resolves the identity's primary organisation and role,
+// falling back to a personal organisation with admin membership. OIDC bearer,
+// browser-session, and proxy identities share this path.
+func resolveIdentityOrgRole(ctx context.Context, store StoreReader, user storegen.User) (string, string) {
+	primaryOrg, err := resolvePrimaryOrganisation(ctx, store, user)
+	if err != nil || primaryOrg.Name == "" {
+		pOrgName, err := resolvePersonalOrg(ctx, store, user)
+		if err == nil {
+			return pOrgName, auth.RoleAdmin
+		}
+		return "", ""
+	}
+	return primaryOrg.Name, primaryOrg.RoleName
 }
 
 // resolvePrimaryOrganisation returns the user's primary organisation. A

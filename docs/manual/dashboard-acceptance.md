@@ -13,7 +13,7 @@ This document provides the definitive manual acceptance test checklist for verif
 
 1. Start a local Relay control plane instance with sample application connectivity.
 2. Open a web browser and navigate to the Relay dashboard URL (default: `http://localhost:8080/` or the configured listener address).
-3. Ensure authentication credentials (API key or OIDC bearer token) are available if authentication is enabled on the control plane.
+3. Ensure authentication credentials (API key, OIDC bearer token, or browser OIDC login access) are available if authentication is enabled on the control plane.
 
 ---
 
@@ -24,7 +24,8 @@ This document provides the definitive manual acceptance test checklist for verif
 - [ ] **Top Header & Application Selector**: Verify the application dropdown selector correctly lists registered applications. Switching applications updates the active application context across all dashboard views.
 - [ ] **Refresh Control**: Clicking the refresh button reloads data for the current active view.
 - [ ] **Theme Toggle**: Clicking the theme toggle button switches between light and dark themes instantly, persisting the preference in browser storage.
-- [ ] **Authentication State**: If the instance requires authentication, verify that unauthorized requests prompt for an API key or bearer token via sign-in modals and inline login cards.
+- [ ] **Authentication State**: If the instance requires authentication, verify that unauthorized requests prompt for an API key or bearer token via sign-in modals and inline login cards. When browser OIDC login is configured, verify both surfaces also show a "Sign in with SSO" action linking to `/auth/login?return_to=...` while retaining the API key and bearer token fallback.
+- [ ] **Session Sign-In and Sign-Out**: Verify completing SSO login returns to the dashboard with the `relay_session` cookie set and loads data without an API key. Verify the header shows `Sign out` for either a saved API key or an active browser session, and that sign out calls `POST /auth/logout`, clears saved API key state, and reloads.
 
 ---
 

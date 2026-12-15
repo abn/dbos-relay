@@ -32,6 +32,36 @@ When deploying Relay behind a TLS-terminating reverse proxy, take special care w
 
 Configure your proxy access logs to log request paths only for standard HTTP REST paths, or strip path arguments for `/websocket/*`.
 
+## Browser OIDC login
+
+Relay can run an authorization-code login flow with PKCE so operators can sign in to the dashboard without pasting an API key or bearer token. Browser login is enabled by `RELAY_OIDC_CLIENT_ID` and requires `RELAY_OIDC_ISSUER`, `RELAY_OIDC_AUDIENCE`, `RELAY_PUBLIC_URL`, and `RELAY_INTERNAL_SECRET`:
+
+```bash
+export RELAY_OIDC_ISSUER="https://idp.example.org"
+export RELAY_OIDC_AUDIENCE="relay-api"
+export RELAY_OIDC_CLIENT_ID="relay-browser"
+export RELAY_OIDC_CLIENT_SECRET="replace-with-client-secret"
+export RELAY_PUBLIC_URL="https://relay.example.org"
+export RELAY_INTERNAL_SECRET="replace-with-a-strong-random-secret"
+```
+
+Register `{RELAY_PUBLIC_URL}/auth/callback` as an allowed redirect URI with the identity provider. `RELAY_OIDC_CLIENT_SECRET` is optional and is only sent to the token endpoint for confidential clients. `RELAY_PUBLIC_URL` must be an http or https base URL with a host and no query or fragment; trailing slashes are removed.
+
+The bearer audience and browser login client ID are validated independently. Bearer tokens presented to the API still require `RELAY_OIDC_AUDIENCE` in their `aud` claim. The ID token returned by the browser login flow must be issued for `RELAY_OIDC_CLIENT_ID`, with a matching nonce and signature, even when that client ID differs from `RELAY_OIDC_AUDIENCE`.
+
+Discovery authorization and token endpoints must use HTTPS whenever `RELAY_OIDC_ISSUER` uses HTTPS, regardless of the public URL scheme. HTTP provider endpoints are accepted only for an explicit `http://` issuer such as a local development stack; otherwise `/auth/login` returns 503 and token exchange fails closed with 502. OIDC discovery endpoints also reject embedded userinfo and URL fragments.
+
+Endpoints:
+
+- `GET /auth/status` is public and returns `{"loginEnabled": bool, "authenticated": bool}` from a valid session cookie without a database lookup.
+- `GET /auth/login` starts the flow and accepts an optional relative `return_to` path, defaulting to `/`. Unsafe destinations are discarded in favor of `/`. The flow stores signed state, nonce, and PKCE verifier data in an HttpOnly cookie scoped to `/auth` for about ten minutes.
+- `GET /auth/callback` validates the signed state and nonce, exchanges the authorization code with the PKCE verifier, validates the ID token, provisions the user with the same domain-claim and organization rules as OIDC bearer login, sets the session cookie, clears the state cookie, and redirects to the safe `return_to` path. Errors return RFC 9457 problem responses and never redirect to an untrusted URL.
+- `POST /auth/logout` clears the session cookie and returns 204. When browser login is enabled it requires an `Origin` header matching the origin of `RELAY_PUBLIC_URL`; a missing or cross-origin `Origin` returns 403 without clearing the cookie. When browser login is disabled, logout clears any session cookie and returns 204 without an origin check so API-key and bearer sign-out still works cleanly.
+
+The `relay_session` cookie is signed with HMAC-SHA256 using `RELAY_INTERNAL_SECRET`, contains only the subject and expiry, and never contains an access token. It is HttpOnly, SameSite=Lax, scoped to `/`, marked Secure when `RELAY_PUBLIC_URL` is https, and expires after 12 hours by default. `GET /auth/status`, `GET /auth/login`, `GET /auth/callback`, and `POST /auth/logout` responses set `Cache-Control: no-store` and `Referrer-Policy: no-referrer`.
+
+Authentication precedence is an explicit `Authorization` header or query bearer token, then trusted proxy identity headers, then a valid session cookie. Cookie-authenticated requests using methods other than GET, HEAD, or OPTIONS must send an `Origin` header matching the origin of `RELAY_PUBLIC_URL`; a missing or cross-origin `Origin` returns 403. Bearer, API key, and trusted proxy requests are not subject to the cookie origin check.
+
 ## Authenticating through a gateway
 
 Relay supports two patterns when a forward-auth or identity-aware gateway fronts it. Choose the pattern that matches where the gateway obtains credentials.
