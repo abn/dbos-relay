@@ -115,6 +115,52 @@ func TestOIDCValidator_ValidToken(t *testing.T) {
 	}
 }
 
+func TestOIDCValidator_EmailVerifiedClaim(t *testing.T) {
+	mock := newMockOIDCServer(t)
+	validator := auth.NewOIDCValidator(mock.server.URL, "test-audience", mock.server.Client())
+
+	base := func() map[string]any {
+		return map[string]any{
+			"sub": "user-123",
+			"iss": mock.server.URL,
+			"aud": "test-audience",
+			"exp": time.Now().Add(time.Hour).Unix(),
+		}
+	}
+
+	absentClaims := base()
+	token := mock.mintToken(t, absentClaims)
+	claims, err := validator.Validate(context.Background(), token)
+	if err != nil {
+		t.Fatalf("Validate absent: %v", err)
+	}
+	if claims.EmailVerified != nil {
+		t.Errorf("absent email_verified = %v, want nil", *claims.EmailVerified)
+	}
+
+	falseClaims := base()
+	falseClaims["email_verified"] = false
+	token = mock.mintToken(t, falseClaims)
+	claims, err = validator.Validate(context.Background(), token)
+	if err != nil {
+		t.Fatalf("Validate false: %v", err)
+	}
+	if claims.EmailVerified == nil || *claims.EmailVerified {
+		t.Errorf("false email_verified = %v, want explicit false", claims.EmailVerified)
+	}
+
+	trueClaims := base()
+	trueClaims["email_verified"] = true
+	token = mock.mintToken(t, trueClaims)
+	claims, err = validator.Validate(context.Background(), token)
+	if err != nil {
+		t.Fatalf("Validate true: %v", err)
+	}
+	if claims.EmailVerified == nil || !*claims.EmailVerified {
+		t.Errorf("true email_verified = %v, want true", claims.EmailVerified)
+	}
+}
+
 func TestOIDCValidator_ArrayAudience(t *testing.T) {
 	mock := newMockOIDCServer(t)
 	validator := auth.NewOIDCValidator(mock.server.URL, "test-audience", mock.server.Client())

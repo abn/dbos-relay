@@ -142,6 +142,22 @@ administrator grants the new permissions explicitly.
   system database (`workflow_status.authenticated_roles` column) as JSON arrays
   (for example, `["admin", "operator"]`).
 
+### Domain-claim enrollment
+
+OIDC login reconciles domain-claim membership on every successful
+authentication. Enrollment requires the identity token's `email_verified`
+claim to be `true`; an absent or `false` value does not enroll. Domains are
+trimmed and lowercased, and the email domain is parsed after the final `@`.
+Malformed emails are ignored. Enrollment grants the `viewer` role only when
+membership is absent, so an existing member's role is never downgraded.
+
+When a user's email domain matches an organisation's domain claim and the user
+is a member of that organisation, that organisation is preferred as the
+primary organisation over earlier memberships, including an auto-created
+personal organisation. The same resolution feeds `GET /v2/users/me` and
+unscoped identity resolution, and a new personal organisation is not created
+when the claimed organisation is already available.
+
 ## 4. API key format and cryptographic properties
 
 API keys (referred to as tokens in Conductor REST paths) authenticate automated

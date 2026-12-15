@@ -43,6 +43,11 @@ ON CONFLICT (organisation_id, user_id) DO UPDATE SET
     role_name = EXCLUDED.role_name
 RETURNING *;
 
+-- name: InsertMemberIfAbsent :execrows
+INSERT INTO organisation_members (organisation_id, user_id, role_name)
+VALUES ($1, $2, $3)
+ON CONFLICT (organisation_id, user_id) DO NOTHING;
+
 -- name: RemoveMember :one
 DELETE FROM organisation_members
 WHERE organisation_id = $1 AND user_id = $2

@@ -59,6 +59,7 @@ func (a Audience) Contains(target string) bool {
 type Claims struct {
 	Subject           string   `json:"sub"`
 	Email             string   `json:"email"`
+	EmailVerified     *bool    `json:"email_verified,omitempty"`
 	PreferredUsername string   `json:"preferred_username"`
 	Name              string   `json:"name"`
 	Issuer            string   `json:"iss"`

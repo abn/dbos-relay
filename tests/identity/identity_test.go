@@ -571,6 +571,24 @@ func (m *memoryStore) UpsertMemberRole(_ context.Context, arg storegen.UpsertMem
 	return member, nil
 }
 
+func (m *memoryStore) InsertMemberIfAbsent(_ context.Context, arg storegen.InsertMemberIfAbsentParams) (int64, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	key := fmt.Sprintf("%s:%s", formatUUID(arg.OrganisationID), formatUUID(arg.UserID))
+	if _, ok := m.members[key]; ok {
+		return 0, nil
+	}
+	member := storegen.OrganisationMember{
+		ID:             m.nextUUID(),
+		OrganisationID: arg.OrganisationID,
+		UserID:         arg.UserID,
+		RoleName:       arg.RoleName,
+		CreatedAt:      pgtype.Timestamptz{Time: time.Now(), Valid: true},
+	}
+	m.members[key] = member
+	return 1, nil
+}
+
 func (m *memoryStore) RemoveMember(_ context.Context, arg storegen.RemoveMemberParams) (storegen.OrganisationMember, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -585,16 +603,27 @@ func (m *memoryStore) RemoveMember(_ context.Context, arg storegen.RemoveMemberP
 func (m *memoryStore) GetUserPrimaryOrganisation(_ context.Context, userID pgtype.UUID) (storegen.GetUserPrimaryOrganisationRow, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	var chosen storegen.OrganisationMember
+	found := false
 	for _, member := range m.members {
-		if member.UserID == userID {
-			org := m.orgsByID[member.OrganisationID]
-			return storegen.GetUserPrimaryOrganisationRow{
-				ID:        member.OrganisationID,
-				Name:      org.Name,
-				CreatedAt: org.CreatedAt,
-				RoleName:  member.RoleName,
-			}, nil
+		if member.UserID != userID {
+			continue
 		}
+		if !found ||
+			member.CreatedAt.Time.Before(chosen.CreatedAt.Time) ||
+			(member.CreatedAt.Time.Equal(chosen.CreatedAt.Time) && formatUUID(member.ID) < formatUUID(chosen.ID)) {
+			chosen = member
+			found = true
+		}
+	}
+	if found {
+		org := m.orgsByID[chosen.OrganisationID]
+		return storegen.GetUserPrimaryOrganisationRow{
+			ID:        chosen.OrganisationID,
+			Name:      org.Name,
+			CreatedAt: org.CreatedAt,
+			RoleName:  chosen.RoleName,
+		}, nil
 	}
 	return storegen.GetUserPrimaryOrganisationRow{}, fmt.Errorf("primary organisation not found")
 }
@@ -1079,6 +1108,7 @@ func TestIdentity_DomainClaimAutoEnrollment(t *testing.T) {
 	token := idp.mintToken(t, map[string]any{
 		"sub":                "sub-bob-acme",
 		"email":              "bob@acme.corp",
+		"email_verified":     true,
 		"preferred_username": "bob",
 		"iss":                idp.server.URL,
 		"aud":                "relay-client",
@@ -1224,6 +1254,31 @@ func TestIdentity_DomainClaimsLifecycle(t *testing.T) {
 		"aud": "relay-client",
 		"exp": time.Now().Add(time.Hour).Unix(),
 	})
+
+	// 0. Invalid domain claims are rejected
+	invalidDomains := []string{
+		"https://example.org",
+		"example.org/path",
+		`example.org\path`,
+		"user@example.org",
+		"example org",
+		"localhost",
+		"",
+	}
+	for _, domain := range invalidDomains {
+		invalidBody, _ := json.Marshal(apigen.RequestDomainClaimJSONRequestBody{Domain: domain})
+		invalidReq, _ := http.NewRequest("POST", ts.URL+"/v2/orgs/acme/domain-claims", bytes.NewReader(invalidBody))
+		invalidReq.Header.Set("Authorization", "Bearer "+token)
+		invalidReq.Header.Set("Content-Type", "application/json")
+		invalidResp, err := http.DefaultClient.Do(invalidReq)
+		if err != nil {
+			t.Fatalf("RequestDomainClaim(%q): %v", domain, err)
+		}
+		_ = invalidResp.Body.Close()
+		if invalidResp.StatusCode != http.StatusBadRequest {
+			t.Errorf("RequestDomainClaim(%q) status = %d, want 400", domain, invalidResp.StatusCode)
+		}
+	}
 
 	// 1. Request domain claim
 	body, _ := json.Marshal(apigen.RequestDomainClaimJSONRequestBody{

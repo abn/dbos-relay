@@ -95,6 +95,48 @@ func TestIdentityStore(t *testing.T) {
 		t.Errorf("unexpected members: %+v", members)
 	}
 
+	u2, err := s.Queries().CreateUser(ctx, gen.CreateUserParams{
+		Subject:  "auth0|user456",
+		Username: "bob",
+		Email:    "bob@example.org",
+		IsAdmin:  false,
+	})
+	if err != nil {
+		t.Fatalf("CreateUser: %v", err)
+	}
+	inserted, err := s.Queries().InsertMemberIfAbsent(ctx, gen.InsertMemberIfAbsentParams{
+		OrganisationID: org.ID,
+		UserID:         u2.ID,
+		RoleName:       "admin",
+	})
+	if err != nil {
+		t.Fatalf("InsertMemberIfAbsent insert: %v", err)
+	}
+	if inserted != 1 {
+		t.Errorf("first InsertMemberIfAbsent rows = %d, want 1", inserted)
+	}
+	inserted, err = s.Queries().InsertMemberIfAbsent(ctx, gen.InsertMemberIfAbsentParams{
+		OrganisationID: org.ID,
+		UserID:         u2.ID,
+		RoleName:       "viewer",
+	})
+	if err != nil {
+		t.Fatalf("InsertMemberIfAbsent conflict: %v", err)
+	}
+	if inserted != 0 {
+		t.Errorf("second InsertMemberIfAbsent rows = %d, want 0", inserted)
+	}
+	member, err := s.Queries().GetMember(ctx, gen.GetMemberParams{
+		OrganisationID: org.ID,
+		Username:       "bob",
+	})
+	if err != nil {
+		t.Fatalf("GetMember: %v", err)
+	}
+	if member.RoleName != "admin" {
+		t.Errorf("member role = %q, want admin", member.RoleName)
+	}
+
 	// 4. Domain claims
 	dc, err := s.Queries().CreateDomainClaim(ctx, gen.CreateDomainClaimParams{
 		OrganisationID: org.ID,
@@ -155,5 +197,58 @@ func TestIdentityStore(t *testing.T) {
 	}
 	if len(logs) != 1 || logs[0].Action != "role.create" {
 		t.Errorf("unexpected logs: %+v", logs)
+	}
+}
+
+func TestSQLite_InsertMemberIfAbsent(t *testing.T) {
+	s := newTestSQLiteStore(t)
+	ctx := context.Background()
+
+	org, err := s.Queries().CreateOrganisation(ctx, "sqlite_identity")
+	if err != nil {
+		t.Fatalf("CreateOrganisation: %v", err)
+	}
+	user, err := s.Queries().CreateUser(ctx, gen.CreateUserParams{
+		Subject:  "sqlite-user",
+		Username: "sqliteuser",
+		Email:    "sqliteuser@example.org",
+	})
+	if err != nil {
+		t.Fatalf("CreateUser: %v", err)
+	}
+
+	inserted, err := s.Queries().InsertMemberIfAbsent(ctx, gen.InsertMemberIfAbsentParams{
+		OrganisationID: org.ID,
+		UserID:         user.ID,
+		RoleName:       "admin",
+	})
+	if err != nil {
+		t.Fatalf("InsertMemberIfAbsent insert: %v", err)
+	}
+	if inserted != 1 {
+		t.Errorf("first InsertMemberIfAbsent rows = %d, want 1", inserted)
+	}
+
+	inserted, err = s.Queries().InsertMemberIfAbsent(ctx, gen.InsertMemberIfAbsentParams{
+		OrganisationID: org.ID,
+		UserID:         user.ID,
+		RoleName:       "viewer",
+	})
+	if err != nil {
+		t.Fatalf("InsertMemberIfAbsent conflict: %v", err)
+	}
+	if inserted != 0 {
+		t.Errorf("second InsertMemberIfAbsent rows = %d, want 0", inserted)
+	}
+
+	member, err := s.Queries().GetMember(ctx, gen.GetMemberParams{
+		OrganisationID: org.ID,
+		Username:       "sqliteuser",
+	})
+	if err != nil {
+		t.Fatalf("GetMember: %v", err)
+	}
+	if member.RoleName != "admin" {
+		t.Errorf("member role = %q, want admin", member.RoleName)
 	}
 }
