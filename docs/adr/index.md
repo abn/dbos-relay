@@ -27,5 +27,7 @@ consequences. One decision per file, added as the project makes them.
   positioning after the Conductor split
 * [ADR 0015](0015-direct-mode-system-database.md) - Direct mode through the
   system database
+* [ADR 0016](0016-relay-owned-api-contract.md) - Relay-owned API contract and
+  capability intake
 
 Open decisions that have not been made yet are not recorded here.
