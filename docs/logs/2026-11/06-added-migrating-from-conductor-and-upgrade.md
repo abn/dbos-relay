@@ -1,0 +1,10 @@
+---
+type: Log Entry
+title: "Added Migrating from Conductor and upgrade notes for the Direct mode release in Operations and migrations. The guide covers the Attached and Direct cutovers, a cutover FAQ for schema checks, mixed fleets, executor-only operations, schedules, alerts, payloads, connection precedence, support, and Relay outages, the control-plane metadata boundary, rollback, a reference topology, and a checklist. The upgrade notes cover the retired v1.3.0 fallback, the schema 123 floor, data-plane configuration, read-only default, and the liveness signal. Linked the guide from the documentation, usage, and README entry points."
+description: "Added Migrating from Conductor and upgrade notes for the Direct mode release in Operations and migrations. The guide covers the Attached and Direct cutovers, a cutover FAQ for schema checks, mixed fleets, executor-only operations, schedules, alerts, payloads, connection precedence, support, and Relay outages, the control-plane metadata boundary, rollback, a reference topology, and a checklist. The upgrade notes cover the retired v1.3.0 fallback, the schema 123 floor, data-plane configuration, read-only default, and the liveness signal. Linked the guide from the documentation, usage, and README entry points."
+tags: [log, creation]
+kind: Creation
+status: stable
+---
+
+Added [Migrating from Conductor](../../usage/from-conductor.md) and upgrade notes for the Direct mode release in [Operations and migrations](../../usage/operations.md). The guide covers the Attached and Direct cutovers, a cutover FAQ for schema checks, mixed fleets, executor-only operations, schedules, alerts, payloads, connection precedence, support, and Relay outages, the control-plane metadata boundary, rollback, a reference topology, and a checklist. The upgrade notes cover the retired `v1.3.0` fallback, the schema 123 floor, data-plane configuration, read-only default, and the liveness signal. Linked the guide from the documentation, usage, and README entry points.
