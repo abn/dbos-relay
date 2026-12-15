@@ -343,6 +343,115 @@ func TestDirectSQLiteRetentionGlobalTimeout(t *testing.T) {
 	}
 }
 
+// TestDirectSQLiteRetentionGlobalTimeoutDelayed cancels a DELAYED workflow
+// created before the timeout cutoff while leaving a newer DELAYED workflow
+// alive. DELAYED workflows are enqueued on a registered queue with a long
+// delay_until, so the test registers a queue and enqueues with a long delay.
+func TestDirectSQLiteRetentionGlobalTimeoutDelayed(t *testing.T) {
+	dbURL := "sqlite:" + t.TempDir() + "/sys.db"
+	appName := "direct-retention-timeout-delayed"
+
+	appCtx, err := dbos.NewContext(context.Background(), dbos.Config{
+		AppName:            appName,
+		DatabaseURL:        dbURL,
+		ApplicationVersion: "v1",
+		ExecutorID:         "exec-retention-timeout-delayed",
+	})
+	if err != nil {
+		t.Fatalf("NewContext: %v", err)
+	}
+	noop := func(dbos.Context, string) (string, error) { return "done", nil }
+	dbos.RegisterWorkflow(appCtx, noop, dbos.WithWorkflowName("noop"))
+	if err := dbos.Launch(appCtx); err != nil {
+		t.Fatalf("Launch: %v", err)
+	}
+	defer func() { _ = dbos.Shutdown(appCtx, 5*time.Second) }()
+
+	// Enqueue the first workflow with a long delay so it lands in DELAYED status.
+	args := dbos.PortableWorkflowArgs{PositionalArgs: []any{"x"}}
+	firstHandle, err := appCtx.Enqueue(appCtx, "default", "noop", args, dbos.WithEnqueueDelay(24*time.Hour))
+	if err != nil {
+		t.Fatalf("Enqueue first: %v", err)
+	}
+
+	// Capture the cutoff after the first workflow is created.
+	cutoff := int(time.Now().UnixMilli())
+
+	// Wait so the second workflow gets a different created_at after the cutoff.
+	time.Sleep(10 * time.Millisecond)
+
+	// Enqueue the second workflow, also DELAYED.
+	secondHandle, err := appCtx.Enqueue(appCtx, "default", "noop", args, dbos.WithEnqueueDelay(24*time.Hour))
+	if err != nil {
+		t.Fatalf("Enqueue second: %v", err)
+	}
+
+	client, err := dataplane.NewSDKClient(dataplane.AppConfig{
+		ApplicationName:  appName,
+		DatabaseURL:      dbURL,
+		Mode:             dataplane.ModeReadWrite,
+		Integration:      dataplane.IntegrationDirect,
+		StatementTimeout: 10 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("NewSDKClient: %v", err)
+	}
+	defer func() { _ = client.Close() }()
+
+	// Verify both are DELAYED before the sweep.
+	for _, id := range []string{firstHandle.GetWorkflowID(), secondHandle.GetWorkflowID()} {
+		respMsg, err := client.Dispatch(context.Background(), &protocol.ListWorkflowsRequest{
+			Envelope: protocol.Envelope{Type: protocol.MessageTypeListWorkflows, RequestID: "pre"},
+			Body:     protocol.ListWorkflowsRequestBody{WorkflowUUIDs: []string{id}},
+		})
+		if err != nil {
+			t.Fatalf("ListWorkflows pre: %v", err)
+		}
+		list, ok := respMsg.(*protocol.ListWorkflowsResponse)
+		if !ok || len(list.Output) != 1 {
+			t.Fatalf("unexpected pre-list response: %#v", respMsg)
+		}
+		if list.Output[0].Status == nil || *list.Output[0].Status != string(dbos.WorkflowStatusDelayed) {
+			t.Fatalf("expected DELAYED before sweep, got %s for %s", *list.Output[0].Status, id)
+		}
+	}
+
+	if _, err := client.Dispatch(context.Background(), &protocol.RetentionRequest{
+		Envelope: protocol.Envelope{Type: protocol.MessageTypeRetention, RequestID: "retention"},
+		Body: protocol.RetentionRequestBody{
+			TimeoutCutoffEpochMs: &cutoff,
+		},
+	}); err != nil {
+		t.Fatalf("Retention: %v", err)
+	}
+
+	// The first (older) DELAYED workflow should be CANCELLED.
+	respMsg, err := client.Dispatch(context.Background(), &protocol.ListWorkflowsRequest{
+		Envelope: protocol.Envelope{Type: protocol.MessageTypeListWorkflows, RequestID: "post"},
+		Body:     protocol.ListWorkflowsRequestBody{WorkflowUUIDs: []string{firstHandle.GetWorkflowID(), secondHandle.GetWorkflowID()}},
+	})
+	if err != nil {
+		t.Fatalf("ListWorkflows post: %v", err)
+	}
+	list, ok := respMsg.(*protocol.ListWorkflowsResponse)
+	if !ok || len(list.Output) != 2 {
+		t.Fatalf("unexpected post-list response: %#v", respMsg)
+	}
+	var statuses []string
+	for _, w := range list.Output {
+		if w.Status != nil {
+			statuses = append(statuses, *w.Status)
+		}
+	}
+	if statuses[0] != string(dbos.WorkflowStatusCancelled) {
+		t.Fatalf("expected first DELAYED workflow to be CANCELLED, got %s", statuses[0])
+	}
+	// The second (newer) DELAYED workflow should still be DELAYED.
+	if statuses[1] != string(dbos.WorkflowStatusDelayed) {
+		t.Fatalf("expected second DELAYED workflow to remain DELAYED, got %s", statuses[1])
+	}
+}
+
 func listWorkflowIDs(t *testing.T, client dataplane.Client, ids []string) []string {
 	t.Helper()
 	respMsg, err := client.Dispatch(context.Background(), &protocol.ListWorkflowsRequest{

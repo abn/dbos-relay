@@ -26,8 +26,10 @@ Set thresholds with `PATCH /v2/orgs/{orgName}/apps/{appName}` or
   milliseconds after it was created.
 
 Only completed workflows (`SUCCESS`, `ERROR`, `CANCELLED`,
-`MAX_RECOVERY_ATTEMPTS_EXCEEDED`) are ever deleted. Running, enqueued, or
-delayed workflows are never touched. Deleting a workflow's history also
+`MAX_RECOVERY_ATTEMPTS_EXCEEDED`) are ever deleted. Running, enqueued, delayed,
+and suspended workflows are never deleted. The global-timeout sweep cancels
+workflows in `PENDING`, `ENQUEUED`, `DELAYED`, and `SUSPENDED` status that were
+created before the cutoff. Deleting a workflow's history also
 deletes its steps, inputs, outputs, messages, events, and streams.
 
 ## Value bounds

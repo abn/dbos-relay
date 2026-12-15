@@ -127,8 +127,10 @@ that.
 
 Retention follows the documented DBOS policy. It deletes only `SUCCESS`,
 `ERROR`, `CANCELLED`, and `MAX_RECOVERY_ATTEMPTS_EXCEEDED` workflows, leaves
-running, enqueued, and delayed work alone, and resolves the more restrictive of
-the time and rows thresholds. The rows threshold counts the configured
+running, enqueued, delayed, and suspended work alone, and resolves the more
+restrictive of the time and rows thresholds. The global-timeout sweep cancels
+workflows in `PENDING`, `ENQUEUED`, `DELAYED`, and `SUSPENDED` status that were
+created before the cutoff. The rows threshold counts the configured
 application's workflows because Direct mode scopes the client to that
 application; a system database shared by several applications needs the same
 policy on each entry. Retention requires `mode: read-write`.
