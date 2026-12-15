@@ -74,7 +74,7 @@ type Server struct {
 	proxy              *auth.ProxyAuthenticator
 	proxyLogoutURL     string
 	browserLogin       *BrowserLoginConfig
-	allowedAuthMethods []auth.AuthMethod
+	allowedAuthMethods auth.AuthMethodSet
 	orgSecrets         sync.Map
 	broadcaster        *EventBroadcaster
 }
@@ -128,20 +128,15 @@ func (s *Server) WithProxyLogoutURL(rawURL string) *Server {
 // WithAllowedAuthMethods restricts which HTTP authentication methods the
 // server accepts. An empty slice allows every method.
 func (s *Server) WithAllowedAuthMethods(methods []auth.AuthMethod) *Server {
-	s.allowedAuthMethods = append([]auth.AuthMethod(nil), methods...)
+	s.allowedAuthMethods = append(auth.AuthMethodSet(nil), methods...)
 	return s
 }
 
 func (s *Server) allowsAuthMethod(method auth.AuthMethod) bool {
-	if s == nil || len(s.allowedAuthMethods) == 0 {
+	if s == nil {
 		return true
 	}
-	for _, allowed := range s.allowedAuthMethods {
-		if allowed == method {
-			return true
-		}
-	}
-	return false
+	return s.allowedAuthMethods.Allows(method)
 }
 
 // trustedProxyRequest reports whether a request should be evaluated as a
