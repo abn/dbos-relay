@@ -960,6 +960,10 @@
         this.authenticated = false;
         const logoutUrl = this.proxyLogoutUrl;
         this.closeModal();
+        try {
+          await this.client.logout();
+        } catch {
+        }
         if (logoutUrl) {
           window.location.assign(logoutUrl);
         } else {
@@ -1573,7 +1577,7 @@
             <span class="hotkey-badge">R</span>
           </button>
           ${isProxyAuth ? this.proxyLogoutUrl ? `
-              <a class="btn btn-xs btn-secondary" href="${escapeHtml4(this.proxyLogoutUrl)}" data-action="signOut" title="Sign out">Sign out</a>
+              <button class="btn btn-xs btn-secondary" type="button" data-action="signOut" title="Sign out">Sign out</button>
             ` : "" : hasAuth ? `
             <button class="btn btn-xs btn-secondary" type="button" data-action="signOut" title="Sign out">Sign out</button>
           ` : `
@@ -4274,10 +4278,8 @@
     else if (target.dataset.action === "toggleSidebarFold") window.app.toggleSidebarFold();
     else if (target.dataset.action === "executePendingConfirm") window.app.executePendingConfirm();
     else if (target.dataset.action === "openSignIn") window.app.openSignInModal();
-    else if (target.dataset.action === "signOut") {
-      e.preventDefault();
-      window.app.signOut();
-    } else if (target.dataset.action === "submitModalSignIn") {
+    else if (target.dataset.action === "signOut") window.app.signOut();
+    else if (target.dataset.action === "submitModalSignIn") {
       const input = document.getElementById("modal-auth-key-input");
       window.app.submitSignIn(input ? input.value.trim() : "");
     } else if (target.dataset.action === "submitSignIn") {
