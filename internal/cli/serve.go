@@ -373,6 +373,7 @@ func loggingMiddleware(logger *slog.Logger, next http.Handler) http.Handler {
 		start := time.Now()
 		rec := &responseWriterRecorder{ResponseWriter: w, statusCode: http.StatusOK}
 		ctx := context.WithValue(r.Context(), contextKeyRequestID, reqID)
+		ctx, authRecorder := auth.WithRequestAuth(ctx)
 
 		next.ServeHTTP(rec, r.WithContext(ctx))
 
@@ -384,6 +385,9 @@ func loggingMiddleware(logger *slog.Logger, next http.Handler) http.Handler {
 			"duration", duration,
 			"bytes", rec.bytesWritten,
 			"request_id", reqID,
+			"remote_addr", r.RemoteAddr,
+			"auth_method", string(authRecorder.Method),
+			"subject", authRecorder.Subject,
 		)
 	})
 }
