@@ -212,7 +212,9 @@ func newServeCommand() *cobra.Command {
 					})
 				}
 				if len(cfg.TrustedProxyCIDRs) > 0 {
-					apiServer.WithProxyAuth(auth.NewProxyAuthenticator(cfg.TrustedProxyCIDRs, cfg.TrustedProxySecret))
+					apiServer.
+						WithProxyAuth(auth.NewProxyAuthenticator(cfg.TrustedProxyCIDRs, cfg.TrustedProxySecret)).
+						WithProxyLogoutURL(cfg.ProxyLogoutURL)
 				}
 				apiServer.WithAuth(true, validator)
 			} else {
