@@ -3,6 +3,8 @@ package auth
 import (
 	"context"
 	"crypto"
+	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/rsa"
 	"crypto/sha256"
 	"crypto/sha512"
@@ -73,6 +75,11 @@ type Validator interface {
 	Validate(ctx context.Context, rawToken string) (*Claims, error)
 }
 
+type verificationKey struct {
+	pub crypto.PublicKey
+	alg string
+}
+
 // OIDCValidator validates JWT tokens against an OIDC provider with cached JWKS.
 type OIDCValidator struct {
 	issuer     string
@@ -81,7 +88,7 @@ type OIDCValidator struct {
 
 	mu            sync.RWMutex
 	jwksURI       string
-	keys          map[string]*rsa.PublicKey
+	keys          map[string]*verificationKey
 	fetchedAt     time.Time
 	lastAttemptAt time.Time
 	cacheTTL      time.Duration
@@ -99,7 +106,7 @@ func NewOIDCValidator(issuer, audience string, hc *http.Client) *OIDCValidator {
 		issuer:     issuer,
 		audience:   audience,
 		httpClient: hc,
-		keys:       make(map[string]*rsa.PublicKey),
+		keys:       make(map[string]*verificationKey),
 		negCache:   make(map[string]time.Time),
 		cacheTTL:   10 * time.Minute,
 	}
@@ -204,33 +211,92 @@ func (v *OIDCValidator) Validate(ctx context.Context, rawToken string) (*Claims,
 	return &claims, nil
 }
 
-func verifySignature(pub *rsa.PublicKey, alg string, content, sig []byte) error {
-	var (
-		h  stdhash.Hash
-		ch crypto.Hash
-	)
-
-	switch alg {
-	case "RS256":
-		h = sha256.New()
-		ch = crypto.SHA256
-	case "RS384":
-		h = sha512.New384()
-		ch = crypto.SHA384
-	case "RS512":
-		h = sha512.New()
-		ch = crypto.SHA512
-	default:
-		return fmt.Errorf("unsupported algorithm %q", alg)
+func verifySignature(key *verificationKey, alg string, content, sig []byte) error {
+	if key == nil || key.pub == nil {
+		return errors.New("missing verification key")
+	}
+	if key.alg != "" && key.alg != alg {
+		return fmt.Errorf("algorithm %q does not match key alg %q", alg, key.alg)
 	}
 
+	h, ch, err := hashForAlgorithm(alg)
+	if err != nil {
+		return err
+	}
 	h.Write(content)
 	digest := h.Sum(nil)
 
-	return rsa.VerifyPKCS1v15(pub, ch, digest, sig)
+	switch pub := key.pub.(type) {
+	case *rsa.PublicKey:
+		switch alg {
+		case "RS256", "RS384", "RS512":
+			return rsa.VerifyPKCS1v15(pub, ch, digest, sig)
+		case "PS256", "PS384", "PS512":
+			return rsa.VerifyPSS(pub, ch, digest, sig, &rsa.PSSOptions{
+				SaltLength: rsa.PSSSaltLengthEqualsHash,
+				Hash:       ch,
+			})
+		default:
+			return fmt.Errorf("algorithm %q is not compatible with RSA key", alg)
+		}
+	case *ecdsa.PublicKey:
+		switch alg {
+		case "ES256", "ES384", "ES512":
+		default:
+			return fmt.Errorf("algorithm %q is not compatible with EC key", alg)
+		}
+		curveName, err := ecCurveForAlgorithm(alg)
+		if err != nil {
+			return err
+		}
+		if pub.Curve == nil || pub.X == nil || pub.Y == nil {
+			return errors.New("invalid EC public key")
+		}
+		if pub.Curve.Params().Name != curveName {
+			return fmt.Errorf("EC curve %q does not match algorithm %q", pub.Curve.Params().Name, alg)
+		}
+		size := (pub.Curve.Params().BitSize + 7) / 8
+		if len(sig) != 2*size {
+			return fmt.Errorf("invalid ECDSA signature length %d, want %d", len(sig), 2*size)
+		}
+		r := new(big.Int).SetBytes(sig[:size])
+		s := new(big.Int).SetBytes(sig[size:])
+		if !ecdsa.Verify(pub, digest, r, s) {
+			return errors.New("ECDSA signature verification failed")
+		}
+		return nil
+	default:
+		return fmt.Errorf("unsupported key type %T", key.pub)
+	}
 }
 
-func (v *OIDCValidator) getKey(ctx context.Context, kid string) (*rsa.PublicKey, error) {
+func hashForAlgorithm(alg string) (stdhash.Hash, crypto.Hash, error) {
+	switch alg {
+	case "RS256", "PS256", "ES256":
+		return sha256.New(), crypto.SHA256, nil
+	case "RS384", "PS384", "ES384":
+		return sha512.New384(), crypto.SHA384, nil
+	case "RS512", "PS512", "ES512":
+		return sha512.New(), crypto.SHA512, nil
+	default:
+		return nil, 0, fmt.Errorf("unsupported algorithm %q", alg)
+	}
+}
+
+func ecCurveForAlgorithm(alg string) (string, error) {
+	switch alg {
+	case "ES256":
+		return "P-256", nil
+	case "ES384":
+		return "P-384", nil
+	case "ES512":
+		return "P-521", nil
+	default:
+		return "", fmt.Errorf("algorithm %q is not an ECDSA algorithm", alg)
+	}
+}
+
+func (v *OIDCValidator) getKey(ctx context.Context, kid string) (*verificationKey, error) {
 	const negTTL = 30 * time.Second
 
 	// 1. Fast path under read lock
@@ -296,7 +362,7 @@ func (v *OIDCValidator) getKey(ctx context.Context, kid string) (*rsa.PublicKey,
 	return nil, fmt.Errorf("%w: kid %q", ErrUnknownKey, kid)
 }
 
-func (v *OIDCValidator) fetchJWKS(ctx context.Context, currentJwksURI string) (string, map[string]*rsa.PublicKey, error) {
+func (v *OIDCValidator) fetchJWKS(ctx context.Context, currentJwksURI string) (string, map[string]*verificationKey, error) {
 	jwksURI := currentJwksURI
 	if jwksURI == "" {
 		discoveryURL := v.issuer + "/.well-known/openid-configuration"
@@ -349,6 +415,9 @@ func (v *OIDCValidator) fetchJWKS(ctx context.Context, currentJwksURI string) (s
 			Kid string `json:"kid"`
 			N   string `json:"n"`
 			E   string `json:"e"`
+			Crv string `json:"crv"`
+			X   string `json:"x"`
+			Y   string `json:"y"`
 		} `json:"keys"`
 	}
 
@@ -356,38 +425,100 @@ func (v *OIDCValidator) fetchJWKS(ctx context.Context, currentJwksURI string) (s
 		return "", nil, fmt.Errorf("decoding jwks: %w", err)
 	}
 
-	newKeys := make(map[string]*rsa.PublicKey)
+	newKeys := make(map[string]*verificationKey)
 	for _, k := range jwks.Keys {
-		if k.Kty != "RSA" || k.Kid == "" || k.N == "" || k.E == "" {
+		if k.Kid == "" {
 			continue
 		}
 
-		if k.Alg != "" && k.Alg != "RS256" && k.Alg != "RS384" && k.Alg != "RS512" {
-			continue
-		}
+		switch k.Kty {
+		case "RSA":
+			if k.N == "" || k.E == "" {
+				continue
+			}
+			if k.Alg != "" && !supportedRSAAlgorithm(k.Alg) {
+				continue
+			}
 
-		nBytes, err := base64.RawURLEncoding.DecodeString(k.N)
-		if err != nil {
-			continue
-		}
+			nBytes, err := base64.RawURLEncoding.DecodeString(k.N)
+			if err != nil {
+				continue
+			}
 
-		eBytes, err := base64.RawURLEncoding.DecodeString(k.E)
-		if err != nil {
-			continue
-		}
+			eBytes, err := base64.RawURLEncoding.DecodeString(k.E)
+			if err != nil {
+				continue
+			}
 
-		n := new(big.Int).SetBytes(nBytes)
-		var eInt int
-		for _, b := range eBytes {
-			eInt = (eInt << 8) | int(b)
-		}
+			n := new(big.Int).SetBytes(nBytes)
+			var eInt int
+			for _, b := range eBytes {
+				eInt = (eInt << 8) | int(b)
+			}
+			if n.Sign() <= 0 || eInt < 2 {
+				continue
+			}
 
-		newKeys[k.Kid] = &rsa.PublicKey{N: n, E: eInt}
+			newKeys[k.Kid] = &verificationKey{
+				pub: &rsa.PublicKey{N: n, E: eInt},
+				alg: k.Alg,
+			}
+		case "EC":
+			curve, expectedAlg, size, ok := jwksECCurve(k.Crv)
+			if !ok || k.X == "" || k.Y == "" {
+				continue
+			}
+			if k.Alg != "" && k.Alg != expectedAlg {
+				continue
+			}
+
+			xBytes, err := base64.RawURLEncoding.DecodeString(k.X)
+			if err != nil || len(xBytes) != size {
+				continue
+			}
+			yBytes, err := base64.RawURLEncoding.DecodeString(k.Y)
+			if err != nil || len(yBytes) != size {
+				continue
+			}
+
+			x := new(big.Int).SetBytes(xBytes)
+			y := new(big.Int).SetBytes(yBytes)
+			if !curve.IsOnCurve(x, y) {
+				continue
+			}
+
+			newKeys[k.Kid] = &verificationKey{
+				pub: &ecdsa.PublicKey{Curve: curve, X: x, Y: y},
+				alg: k.Alg,
+			}
+		}
 	}
 
 	if len(newKeys) == 0 {
-		return "", nil, errors.New("no valid RSA keys found in JWKS")
+		return "", nil, errors.New("no valid signing keys found in JWKS")
 	}
 
 	return jwksURI, newKeys, nil
+}
+
+func supportedRSAAlgorithm(alg string) bool {
+	switch alg {
+	case "RS256", "RS384", "RS512", "PS256", "PS384", "PS512":
+		return true
+	default:
+		return false
+	}
+}
+
+func jwksECCurve(crv string) (elliptic.Curve, string, int, bool) {
+	switch crv {
+	case "P-256":
+		return elliptic.P256(), "ES256", 32, true
+	case "P-384":
+		return elliptic.P384(), "ES384", 48, true
+	case "P-521":
+		return elliptic.P521(), "ES512", 66, true
+	default:
+		return nil, "", 0, false
+	}
 }
