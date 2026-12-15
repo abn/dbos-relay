@@ -70,6 +70,8 @@ func (s *Server) loginEnabled() bool {
 	return s.browserLoginConfigured() && s.allowsAuthMethod(auth.AuthMethodSession)
 }
 
+// hasValidSessionCookie reports whether r carries a valid signed session
+// cookie without a database lookup, matching /auth/status.
 func (s *Server) hasValidSessionCookie(r *http.Request) bool {
 	if !s.browserLoginConfigured() {
 		return false

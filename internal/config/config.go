@@ -50,8 +50,8 @@ type Config struct {
 	ProxyLogoutURL string
 
 	// AllowedAuthMethods restricts which HTTP authentication methods are
-	// accepted. An empty slice allows every method.
-	AllowedAuthMethods []auth.AuthMethod
+	// accepted. An empty set allows every method.
+	AllowedAuthMethods auth.AuthMethodSet
 
 	// ExecutorDeadline bounds every request dispatched to an executor.
 	ExecutorDeadline time.Duration
@@ -70,17 +70,12 @@ func (c *Config) AuthEnabled() bool {
 }
 
 // AllowsAuthMethod reports whether method is permitted by RELAY_AUTH_METHODS.
-// An unset or empty list allows every method.
+// An unset or empty set allows every method.
 func (c *Config) AllowsAuthMethod(method auth.AuthMethod) bool {
-	if c == nil || len(c.AllowedAuthMethods) == 0 {
+	if c == nil {
 		return true
 	}
-	for _, allowed := range c.AllowedAuthMethods {
-		if allowed == method {
-			return true
-		}
-	}
-	return false
+	return c.AllowedAuthMethods.Allows(method)
 }
 
 // IsEmbedded reports whether Relay is configured to run with an embedded SQLite engine.
@@ -284,14 +279,14 @@ var validAuthMethods = map[string]auth.AuthMethod{
 	string(auth.AuthMethodSession): auth.AuthMethodSession,
 }
 
-func parseAuthMethods(raw string) ([]auth.AuthMethod, []error) {
+func parseAuthMethods(raw string) (auth.AuthMethodSet, []error) {
 	if raw == "" {
 		return nil, nil
 	}
 	if strings.TrimSpace(raw) == "" {
 		return nil, []error{errors.New("RELAY_AUTH_METHODS must not be whitespace-only")}
 	}
-	var methods []auth.AuthMethod
+	var methods auth.AuthMethodSet
 	seen := make(map[auth.AuthMethod]struct{})
 	var problems []error
 	for _, part := range strings.Split(raw, ",") {
