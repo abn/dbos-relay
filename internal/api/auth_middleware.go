@@ -106,7 +106,8 @@ func AuthMiddleware(server *Server) func(http.Handler) http.Handler {
 
 			path := r.URL.Path
 			if path == "/healthz" || path == "/openapi.json" || path == "/openapi-3.0.json" ||
-				path == "/openapi.yaml" || strings.HasPrefix(path, "/docs") || strings.HasPrefix(path, "/schemas/") {
+				path == "/openapi.yaml" || strings.HasPrefix(path, "/docs") || strings.HasPrefix(path, "/schemas/") ||
+				path == "/auth" || strings.HasPrefix(path, "/auth/") {
 				next.ServeHTTP(w, r)
 				return
 			}
@@ -117,48 +118,57 @@ func AuthMiddleware(server *Server) func(http.Handler) http.Handler {
 			}
 
 			var identity *auth.UserIdentity
+			authenticatedBySession := false
 			if authHeader == "" {
-				if server.proxy == nil || !server.proxy.Enabled() {
+				useProxy := server.proxy != nil &&
+					server.proxy.Enabled() &&
+					server.proxy.TrustedRemote(r.RemoteAddr) &&
+					requestHasProxyHeaders(r)
+
+				if useProxy {
+					claims, err := server.proxy.Authenticate(r)
+					if err != nil {
+						detail := "Authorization header required"
+						switch {
+						case errors.Is(err, auth.ErrProxySecret):
+							detail = "Invalid proxy secret"
+						case errors.Is(err, auth.ErrProxySubject):
+							detail = "Proxy identity subject required"
+						case errors.Is(err, auth.ErrProxyUsername):
+							detail = "Proxy identity cannot produce a valid username"
+						}
+						problem.Write(w, &problem.Problem{
+							Type:   "about:blank",
+							Title:  "Unauthorized",
+							Status: http.StatusUnauthorized,
+							Detail: detail,
+						})
+						return
+					}
+
+					identity, err = provisionIdentity(r.Context(), server.store, claims, "", true)
+					if err != nil {
+						detail := "Proxy identity cannot produce a valid username"
+						if !errors.Is(err, auth.ErrProxyUsername) {
+							detail = "Invalid proxy identity"
+						}
+						problem.Write(w, &problem.Problem{
+							Type:   "about:blank",
+							Title:  "Unauthorized",
+							Status: http.StatusUnauthorized,
+							Detail: detail,
+						})
+						return
+					}
+				} else if sessionIdentity, ok := server.authenticateSession(r); ok {
+					identity = sessionIdentity
+					authenticatedBySession = true
+				} else {
 					problem.Write(w, &problem.Problem{
 						Type:   "about:blank",
 						Title:  "Unauthorized",
 						Status: http.StatusUnauthorized,
 						Detail: "Authorization header required",
-					})
-					return
-				}
-
-				claims, err := server.proxy.Authenticate(r)
-				if err != nil {
-					detail := "Authorization header required"
-					switch {
-					case errors.Is(err, auth.ErrProxySecret):
-						detail = "Invalid proxy secret"
-					case errors.Is(err, auth.ErrProxySubject):
-						detail = "Proxy identity subject required"
-					case errors.Is(err, auth.ErrProxyUsername):
-						detail = "Proxy identity cannot produce a valid username"
-					}
-					problem.Write(w, &problem.Problem{
-						Type:   "about:blank",
-						Title:  "Unauthorized",
-						Status: http.StatusUnauthorized,
-						Detail: detail,
-					})
-					return
-				}
-
-				identity, err = provisionIdentity(r.Context(), server.store, claims, "", true)
-				if err != nil {
-					detail := "Proxy identity cannot produce a valid username"
-					if !errors.Is(err, auth.ErrProxyUsername) {
-						detail = "Invalid proxy identity"
-					}
-					problem.Write(w, &problem.Problem{
-						Type:   "about:blank",
-						Title:  "Unauthorized",
-						Status: http.StatusUnauthorized,
-						Detail: detail,
 					})
 					return
 				}
@@ -246,6 +256,17 @@ func AuthMiddleware(server *Server) func(http.Handler) http.Handler {
 						return
 					}
 				}
+			}
+
+			if authenticatedBySession && requiresOriginCheck(r.Method) &&
+				!originMatchesPublicURL(r.Header.Get("Origin"), server.browserLogin.PublicURL) {
+				problem.Write(w, &problem.Problem{
+					Type:   "about:blank",
+					Title:  "Forbidden",
+					Status: http.StatusForbidden,
+					Detail: "Origin header does not match configured public URL",
+				})
+				return
 			}
 
 			// Perform authorization checks based on path
@@ -422,6 +443,13 @@ func AuthMiddleware(server *Server) func(http.Handler) http.Handler {
 			next.ServeHTTP(w, r.WithContext(ctx))
 		})
 	}
+}
+
+func requestHasProxyHeaders(r *http.Request) bool {
+	return r.Header.Get(auth.HeaderProxyUser) != "" ||
+		r.Header.Get(auth.HeaderProxyEmail) != "" ||
+		r.Header.Get(auth.HeaderProxyPreferredUsername) != "" ||
+		r.Header.Get(auth.HeaderProxySecret) != ""
 }
 
 func resolvePersonalOrg(ctx context.Context, store StoreReader, user storegen.User) (string, error) {

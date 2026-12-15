@@ -65,14 +65,15 @@ type StoreReader interface {
 
 // Server implements gen.StrictServerInterface.
 type Server struct {
-	router      router.Router
-	store       StoreReader
-	logger      *slog.Logger
-	authEnabled bool
-	validator   any
-	proxy       *auth.ProxyAuthenticator
-	orgSecrets  sync.Map
-	broadcaster *EventBroadcaster
+	router       router.Router
+	store        StoreReader
+	logger       *slog.Logger
+	authEnabled  bool
+	validator    any
+	proxy        *auth.ProxyAuthenticator
+	browserLogin *BrowserLoginConfig
+	orgSecrets   sync.Map
+	broadcaster  *EventBroadcaster
 }
 
 // NewServer creates a new API server instance.
@@ -111,6 +112,13 @@ func (s *Server) WithAuth(enabled bool, validator any) *Server {
 // authentication for the server.
 func (s *Server) WithProxyAuth(proxy *auth.ProxyAuthenticator) *Server {
 	s.proxy = proxy
+	return s
+}
+
+// WithBrowserLogin enables Relay-native OIDC browser login.
+func (s *Server) WithBrowserLogin(cfg BrowserLoginConfig) *Server {
+	copied := cfg
+	s.browserLogin = &copied
 	return s
 }
 

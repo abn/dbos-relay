@@ -310,3 +310,128 @@ func TestLoadProxyAuthRequiresInternalSecret(t *testing.T) {
 		t.Fatalf("error should mention RELAY_INTERNAL_SECRET, got %q", err)
 	}
 }
+
+func TestLoadOIDCBrowserLoginConfig(t *testing.T) {
+	got, err := config.Load(env(map[string]string{
+		"RELAY_DATABASE_URL":       "postgres://localhost/relay",
+		"RELAY_INTERNAL_SECRET":    "internal-secret",
+		"RELAY_OIDC_ISSUER":        "https://idp.example.org",
+		"RELAY_OIDC_AUDIENCE":      "relay-api",
+		"RELAY_OIDC_CLIENT_ID":     "relay-browser",
+		"RELAY_OIDC_CLIENT_SECRET": "client-secret",
+		"RELAY_PUBLIC_URL":         "https://relay.example.org/",
+	}))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if !got.AuthEnabled() {
+		t.Fatal("AuthEnabled = false, want true")
+	}
+	if got.OIDCClientID != "relay-browser" || got.OIDCClientSecret != "client-secret" {
+		t.Errorf("browser client config = (%q, %q), want relay-browser and client-secret", got.OIDCClientID, got.OIDCClientSecret)
+	}
+	if got.PublicURL != "https://relay.example.org" {
+		t.Errorf("PublicURL = %q, want https://relay.example.org", got.PublicURL)
+	}
+}
+
+func TestLoadOIDCBrowserLoginRequiresIssuerAndPublicURL(t *testing.T) {
+	t.Run("missing issuer", func(t *testing.T) {
+		_, err := config.Load(env(map[string]string{
+			"RELAY_DATABASE_URL":    "postgres://localhost/relay",
+			"RELAY_INTERNAL_SECRET": "internal-secret",
+			"RELAY_OIDC_CLIENT_ID":  "relay-browser",
+			"RELAY_PUBLIC_URL":      "https://relay.example.org",
+		}))
+		if err == nil {
+			t.Fatal("want error when RELAY_OIDC_CLIENT_ID is set without RELAY_OIDC_ISSUER")
+		}
+		if !strings.Contains(err.Error(), "RELAY_OIDC_ISSUER") {
+			t.Fatalf("error should mention RELAY_OIDC_ISSUER, got %q", err)
+		}
+	})
+
+	t.Run("missing public URL", func(t *testing.T) {
+		_, err := config.Load(env(map[string]string{
+			"RELAY_DATABASE_URL":    "postgres://localhost/relay",
+			"RELAY_INTERNAL_SECRET": "internal-secret",
+			"RELAY_OIDC_ISSUER":     "https://idp.example.org",
+			"RELAY_OIDC_AUDIENCE":   "relay-api",
+			"RELAY_OIDC_CLIENT_ID":  "relay-browser",
+		}))
+		if err == nil {
+			t.Fatal("want error when RELAY_OIDC_CLIENT_ID is set without RELAY_PUBLIC_URL")
+		}
+		if !strings.Contains(err.Error(), "RELAY_PUBLIC_URL") {
+			t.Fatalf("error should mention RELAY_PUBLIC_URL, got %q", err)
+		}
+	})
+}
+
+func TestLoadCanonicalizesPublicURL(t *testing.T) {
+	cases := []struct {
+		raw  string
+		want string
+	}{
+		{raw: "https://Relay.Example.ORG:443/", want: "https://relay.example.org"},
+		{raw: "http://Relay.Example.ORG:80/console/", want: "http://relay.example.org/console"},
+		{raw: "https://relay.example.org:8443/", want: "https://relay.example.org:8443"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.raw, func(t *testing.T) {
+			got, err := config.Load(env(map[string]string{
+				"RELAY_DATABASE_URL":    "postgres://localhost/relay",
+				"RELAY_INTERNAL_SECRET": "internal-secret",
+				"RELAY_PUBLIC_URL":      tc.raw,
+			}))
+			if err != nil {
+				t.Fatalf("Load: %v", err)
+			}
+			if got.PublicURL != tc.want {
+				t.Errorf("PublicURL = %q, want %q", got.PublicURL, tc.want)
+			}
+		})
+	}
+}
+
+func TestLoadRejectsInvalidPublicURL(t *testing.T) {
+	invalid := []string{
+		"ftp://relay.example.org",
+		"https://",
+		"https://relay.example.org?tenant=1",
+		"https://relay.example.org#fragment",
+		"https://relay.example.org/#fragment",
+		"https://relay.example.org#",
+		"https://relay.example.org/#",
+		"https://relay.example.org?",
+	}
+	for _, raw := range invalid {
+		t.Run(raw, func(t *testing.T) {
+			_, err := config.Load(env(map[string]string{
+				"RELAY_DATABASE_URL":    "postgres://localhost/relay",
+				"RELAY_INTERNAL_SECRET": "internal-secret",
+				"RELAY_PUBLIC_URL":      raw,
+			}))
+			if err == nil {
+				t.Fatal("want error for malformed RELAY_PUBLIC_URL")
+			}
+			if !strings.Contains(err.Error(), "RELAY_PUBLIC_URL") {
+				t.Fatalf("error should mention RELAY_PUBLIC_URL, got %q", err)
+			}
+		})
+	}
+}
+
+func TestLoadRejectsClientSecretWithoutClientID(t *testing.T) {
+	_, err := config.Load(env(map[string]string{
+		"RELAY_DATABASE_URL":       "postgres://localhost/relay",
+		"RELAY_INTERNAL_SECRET":    "internal-secret",
+		"RELAY_OIDC_CLIENT_SECRET": "client-secret",
+	}))
+	if err == nil {
+		t.Fatal("want error when RELAY_OIDC_CLIENT_SECRET is set without RELAY_OIDC_CLIENT_ID")
+	}
+	if !strings.Contains(err.Error(), "RELAY_OIDC_CLIENT_SECRET") {
+		t.Fatalf("error should mention RELAY_OIDC_CLIENT_SECRET, got %q", err)
+	}
+}

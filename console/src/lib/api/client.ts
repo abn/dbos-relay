@@ -53,7 +53,7 @@ export class ApiClient {
     }
 
     const url = `${this.baseUrl}${path}`;
-    const response = await fetch(url, { ...options, headers });
+    const response = await fetch(url, { ...options, headers, credentials: "same-origin" });
 
     if (!response.ok) {
       let errorDetail = `HTTP ${response.status} ${response.statusText}`;
@@ -84,6 +84,14 @@ export class ApiClient {
   // System & Health
   async getHealth(): Promise<{ status: string }> {
     return this.request<{ status: string }>("/healthz");
+  }
+
+  async getAuthStatus(): Promise<{ loginEnabled: boolean; authenticated: boolean }> {
+    return this.request<{ loginEnabled: boolean; authenticated: boolean }>("/auth/status");
+  }
+
+  async logout(): Promise<void> {
+    await this.request<void>("/auth/logout", { method: "POST" });
   }
 
   // Applications
@@ -399,7 +407,7 @@ export class ApiClient {
     if (this.apiKey) {
       headers.set("Authorization", `Bearer ${this.apiKey}`);
     }
-    const response = await fetch(url, { headers });
+    const response = await fetch(url, { headers, credentials: "same-origin" });
     if (!response.ok) {
       const err = new Error(`HTTP ${response.status} ${response.statusText}`);
       (err as unknown as { status: number }).status = response.status;

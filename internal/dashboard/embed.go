@@ -91,6 +91,7 @@ func setSecurityHeaders(w http.ResponseWriter) {
 func isAPIRoute(p string) bool {
 	return strings.HasPrefix(p, "/v2/") ||
 		strings.HasPrefix(p, "/v1/") ||
+		strings.HasPrefix(p, "/auth/") ||
 		strings.HasPrefix(p, "/websocket/") ||
 		strings.HasPrefix(p, "/internal/") ||
 		strings.HasPrefix(p, "/schemas/") ||

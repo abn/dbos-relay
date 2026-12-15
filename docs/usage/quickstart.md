@@ -214,6 +214,36 @@ commands. Profiles live under your OS configuration directory
 (`~/.config/dbos/` on Linux); point `XDG_CONFIG_HOME` elsewhere to keep
 test logins isolated. `dbosctl logout` discards the stored token.
 
+### Browser sign-in to the dashboard
+
+To let humans sign in to the embedded dashboard with OIDC instead of
+pasting an API key or bearer token, configure a browser login client and
+the public URL of Relay:
+
+```bash
+export RELAY_OIDC_ISSUER="https://idp.example.org"
+export RELAY_OIDC_AUDIENCE="relay-api"
+export RELAY_OIDC_CLIENT_ID="relay-browser"
+export RELAY_OIDC_CLIENT_SECRET="replace-with-client-secret"
+export RELAY_PUBLIC_URL="https://relay.example.org"
+export RELAY_INTERNAL_SECRET="replace-with-a-strong-random-secret"
+```
+
+Register `https://relay.example.org/auth/callback` with the provider
+and open the dashboard. When browser login is enabled, the sign-in card
+and modal offer `Sign in with SSO` while keeping the API key and bearer
+token field as a fallback. Sign out clears any saved API key and calls
+`POST /auth/logout` to clear the signed `relay_session` cookie.
+
+The browser login ID token is validated against `RELAY_OIDC_CLIENT_ID`
+and can differ from `RELAY_OIDC_AUDIENCE`, which continues to validate
+API bearer tokens. Session cookies are HttpOnly, SameSite=Lax, and
+Secure when `RELAY_PUBLIC_URL` uses https. State-changing API requests
+authenticated by the session cookie and `POST /auth/logout` must come
+from the origin of `RELAY_PUBLIC_URL`; see
+[Production hardening](hardening.md#browser-oidc-login) for the full
+contract.
+
 ## 10. Provisioning identity without an identity provider
 
 You can bootstrap organisation domain claims and member roles directly against

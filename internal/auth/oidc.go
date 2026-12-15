@@ -66,6 +66,7 @@ type Claims struct {
 	Name              string   `json:"name"`
 	Issuer            string   `json:"iss"`
 	Audience          Audience `json:"aud"`
+	Nonce             string   `json:"nonce,omitempty"`
 	ExpiresAt         int64    `json:"exp"`
 	NotBefore         int64    `json:"nbf"`
 }
@@ -86,15 +87,24 @@ type OIDCValidator struct {
 	audience   string
 	httpClient *http.Client
 
-	mu            sync.RWMutex
-	jwksURI       string
-	keys          map[string]*verificationKey
-	fetchedAt     time.Time
-	lastAttemptAt time.Time
-	cacheTTL      time.Duration
-	negCache      map[string]time.Time
+	mu                    sync.RWMutex
+	jwksURI               string
+	authorizationEndpoint string
+	tokenEndpoint         string
+	endSessionEndpoint    string
+	keys                  map[string]*verificationKey
+	fetchedAt             time.Time
+	lastAttemptAt         time.Time
+	cacheTTL              time.Duration
+	negCache              map[string]time.Time
 
 	fetchMu sync.Mutex
+}
+
+type discoveryEndpoints struct {
+	authorizationEndpoint string
+	tokenEndpoint         string
+	endSessionEndpoint    string
 }
 
 // NewOIDCValidator constructs a new OIDCValidator.
@@ -117,7 +127,7 @@ func (v *OIDCValidator) Init(ctx context.Context) error {
 	v.fetchMu.Lock()
 	defer v.fetchMu.Unlock()
 
-	jwksURI, newKeys, err := v.fetchJWKS(ctx, "")
+	jwksURI, newKeys, endpoints, err := v.fetchJWKS(ctx, "")
 	if err != nil {
 		return err
 	}
@@ -127,8 +137,54 @@ func (v *OIDCValidator) Init(ctx context.Context) error {
 	v.keys = newKeys
 	v.fetchedAt = time.Now()
 	v.lastAttemptAt = time.Now()
+	if endpoints != nil {
+		v.authorizationEndpoint = endpoints.authorizationEndpoint
+		v.tokenEndpoint = endpoints.tokenEndpoint
+		v.endSessionEndpoint = endpoints.endSessionEndpoint
+	}
 	v.mu.Unlock()
 	return nil
+}
+
+// Issuer returns the configured issuer URL.
+func (v *OIDCValidator) Issuer() string {
+	if v == nil {
+		return ""
+	}
+	return v.issuer
+}
+
+// AuthorizationEndpoint returns the discovery document's authorization
+// endpoint, or an empty string before discovery succeeds.
+func (v *OIDCValidator) AuthorizationEndpoint() string {
+	if v == nil {
+		return ""
+	}
+	v.mu.RLock()
+	defer v.mu.RUnlock()
+	return v.authorizationEndpoint
+}
+
+// TokenEndpoint returns the discovery document's token endpoint, or an empty
+// string before discovery succeeds.
+func (v *OIDCValidator) TokenEndpoint() string {
+	if v == nil {
+		return ""
+	}
+	v.mu.RLock()
+	defer v.mu.RUnlock()
+	return v.tokenEndpoint
+}
+
+// EndSessionEndpoint returns the discovery document's end-session endpoint, or
+// an empty string when the provider does not advertise one.
+func (v *OIDCValidator) EndSessionEndpoint() string {
+	if v == nil {
+		return ""
+	}
+	v.mu.RLock()
+	defer v.mu.RUnlock()
+	return v.endSessionEndpoint
 }
 
 // SetCacheTTL adjusts the key cache expiration time (useful in tests).
@@ -190,6 +246,10 @@ func (v *OIDCValidator) Validate(ctx context.Context, rawToken string) (*Claims,
 	}
 
 	// Validate claims
+	if strings.TrimSpace(claims.Subject) == "" {
+		return nil, fmt.Errorf("%w: subject is required", ErrInvalidToken)
+	}
+
 	if claims.Issuer != v.issuer {
 		return nil, fmt.Errorf("%w: got %q, want %q", ErrIssuerMismatch, claims.Issuer, v.issuer)
 	}
@@ -338,7 +398,7 @@ func (v *OIDCValidator) getKey(ctx context.Context, kid string) (*verificationKe
 	// 3. HTTP fetch outside v.mu
 	fetchCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
-	newJwksURI, newKeys, err := v.fetchJWKS(fetchCtx, cachedJwksURI)
+	newJwksURI, newKeys, endpoints, err := v.fetchJWKS(fetchCtx, cachedJwksURI)
 
 	// 4. Update state under write lock
 	v.mu.Lock()
@@ -348,6 +408,11 @@ func (v *OIDCValidator) getKey(ctx context.Context, kid string) (*verificationKe
 		v.keys = newKeys
 		v.fetchedAt = time.Now()
 		v.negCache = make(map[string]time.Time)
+		if endpoints != nil {
+			v.authorizationEndpoint = endpoints.authorizationEndpoint
+			v.tokenEndpoint = endpoints.tokenEndpoint
+			v.endSessionEndpoint = endpoints.endSessionEndpoint
+		}
 	}
 	if key, exists := v.keys[kid]; exists && key != nil {
 		v.mu.Unlock()
@@ -362,50 +427,59 @@ func (v *OIDCValidator) getKey(ctx context.Context, kid string) (*verificationKe
 	return nil, fmt.Errorf("%w: kid %q", ErrUnknownKey, kid)
 }
 
-func (v *OIDCValidator) fetchJWKS(ctx context.Context, currentJwksURI string) (string, map[string]*verificationKey, error) {
+func (v *OIDCValidator) fetchJWKS(ctx context.Context, currentJwksURI string) (string, map[string]*verificationKey, *discoveryEndpoints, error) {
 	jwksURI := currentJwksURI
+	var endpoints *discoveryEndpoints
 	if jwksURI == "" {
 		discoveryURL := v.issuer + "/.well-known/openid-configuration"
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, discoveryURL, nil)
 		if err != nil {
-			return "", nil, err
+			return "", nil, nil, err
 		}
 
 		resp, err := v.httpClient.Do(req)
 		if err != nil {
-			return "", nil, fmt.Errorf("discovery request failed: %w", err)
+			return "", nil, nil, fmt.Errorf("discovery request failed: %w", err)
 		}
 		defer func() { _ = resp.Body.Close() }()
 
 		if resp.StatusCode != http.StatusOK {
-			return "", nil, fmt.Errorf("discovery endpoint returned %s", resp.Status)
+			return "", nil, nil, fmt.Errorf("discovery endpoint returned %s", resp.Status)
 		}
 
 		var doc struct {
-			JwksURI string `json:"jwks_uri"`
+			JwksURI               string `json:"jwks_uri"`
+			AuthorizationEndpoint string `json:"authorization_endpoint"`
+			TokenEndpoint         string `json:"token_endpoint"`
+			EndSessionEndpoint    string `json:"end_session_endpoint"`
 		}
 		if err := json.NewDecoder(resp.Body).Decode(&doc); err != nil {
-			return "", nil, fmt.Errorf("decoding discovery doc: %w", err)
+			return "", nil, nil, fmt.Errorf("decoding discovery doc: %w", err)
 		}
 		if doc.JwksURI == "" {
-			return "", nil, errors.New("discovery document missing jwks_uri")
+			return "", nil, nil, errors.New("discovery document missing jwks_uri")
 		}
 		jwksURI = doc.JwksURI
+		endpoints = &discoveryEndpoints{
+			authorizationEndpoint: doc.AuthorizationEndpoint,
+			tokenEndpoint:         doc.TokenEndpoint,
+			endSessionEndpoint:    doc.EndSessionEndpoint,
+		}
 	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, jwksURI, nil)
 	if err != nil {
-		return "", nil, err
+		return "", nil, nil, err
 	}
 
 	resp, err := v.httpClient.Do(req)
 	if err != nil {
-		return "", nil, fmt.Errorf("jwks request failed: %w", err)
+		return "", nil, nil, fmt.Errorf("jwks request failed: %w", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
-		return "", nil, fmt.Errorf("jwks endpoint returned %s", resp.Status)
+		return "", nil, nil, fmt.Errorf("jwks endpoint returned %s", resp.Status)
 	}
 
 	var jwks struct {
@@ -422,7 +496,7 @@ func (v *OIDCValidator) fetchJWKS(ctx context.Context, currentJwksURI string) (s
 	}
 
 	if err := json.NewDecoder(resp.Body).Decode(&jwks); err != nil {
-		return "", nil, fmt.Errorf("decoding jwks: %w", err)
+		return "", nil, nil, fmt.Errorf("decoding jwks: %w", err)
 	}
 
 	newKeys := make(map[string]*verificationKey)
@@ -495,10 +569,10 @@ func (v *OIDCValidator) fetchJWKS(ctx context.Context, currentJwksURI string) (s
 	}
 
 	if len(newKeys) == 0 {
-		return "", nil, errors.New("no valid signing keys found in JWKS")
+		return "", nil, nil, errors.New("no valid signing keys found in JWKS")
 	}
 
-	return jwksURI, newKeys, nil
+	return jwksURI, newKeys, endpoints, nil
 }
 
 func supportedRSAAlgorithm(alg string) bool {

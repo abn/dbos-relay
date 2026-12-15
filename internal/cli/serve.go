@@ -183,12 +183,30 @@ func newServeCommand() *cobra.Command {
 			apiServer := api.NewServer(r, s.Queries(), logger)
 			if !noAuth && cfg.AuthEnabled() {
 				var validator any
+				var bearerValidator *auth.OIDCValidator
 				if cfg.OIDCIssuer != "" {
 					val := auth.NewOIDCValidator(cfg.OIDCIssuer, cfg.OIDCAudience, nil)
 					if err := val.Init(ctx); err != nil {
 						return fmt.Errorf("failed to initialize OIDC validator: %w", err)
 					}
+					bearerValidator = val
 					validator = val
+				}
+				if cfg.OIDCClientID != "" {
+					loginValidator := bearerValidator
+					if cfg.OIDCClientID != cfg.OIDCAudience {
+						loginValidator = auth.NewOIDCValidator(cfg.OIDCIssuer, cfg.OIDCClientID, nil)
+						if err := loginValidator.Init(ctx); err != nil {
+							return fmt.Errorf("failed to initialize OIDC browser login validator: %w", err)
+						}
+					}
+					apiServer.WithBrowserLogin(api.BrowserLoginConfig{
+						Provider:       loginValidator,
+						ClientID:       cfg.OIDCClientID,
+						ClientSecret:   cfg.OIDCClientSecret,
+						PublicURL:      cfg.PublicURL,
+						InternalSecret: cfg.InternalSecret,
+					})
 				}
 				if len(cfg.TrustedProxyCIDRs) > 0 {
 					apiServer.WithProxyAuth(auth.NewProxyAuthenticator(cfg.TrustedProxyCIDRs, cfg.TrustedProxySecret))
