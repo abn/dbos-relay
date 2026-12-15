@@ -9,7 +9,7 @@ status: draft
 
 Relay supports declarative fleet management through YAML manifests (`relay.yaml`).
 The declarative workflow enables automated, reproducible provisioning of organisations,
-applications, alerting rules, and API keys. Data-plane connections are declared in the
+domain claims, applications, alerting rules, and API keys. Data-plane connections are declared in the
 same manifest and registered by `relay serve` at startup.
 
 ## Manifest format
@@ -20,6 +20,10 @@ A `relay.yaml` file specifies the desired state for a Relay instance:
 version: "1"
 
 organisation: "production"
+
+domain_claims:
+  - domain: "example.org"
+  - domain: "sub.example.org"
 
 applications:
   - name: "order-service"
@@ -71,6 +75,10 @@ The declarative manifest schema supports the following fields:
 
 * `version`: Schema version string (currently `"1"`).
 * `organisation`: The target organisation name.
+* `domain_claims`: List of organisation domain claims:
+  * `domain`: Bare domain name (required). Values are trimmed and lowercased before validation. Domains must contain a dot and must not include whitespace, a scheme, a path, or `@`. Duplicate domains in one manifest are rejected.
+  * Domain claims do not have a role field. Claim enrollment always assigns the viewer role.
+  * Omitting `domain_claims` or leaving it empty means no claims are desired, so `relay apply` deletes all existing claims for the manifest organisation.
 * `applications`: List of application definitions:
   * `name`: Unique application name (required).
   * `description`: Freeform text description.
@@ -124,9 +132,17 @@ Sample output:
 + [CREATE] Application (order-service)
 + [CREATE] AlertRule (order-service/UnresponsiveApplication)
 + [CREATE] AlertRule (order-service/SlowQueue)
++ [CREATE] DomainClaim (example.org)
++ [CREATE] DomainClaim (sub.example.org)
   [UNCHANGED] DataPlane (order-service): mode=read
-Plan: 3 to create, 0 to delete, 2 unchanged.
+Plan: 5 to create, 0 to delete, 2 unchanged.
 ```
+
+For `domain_claims`, the diff reports `CREATE`, `UNCHANGED`, and `DELETE` items
+against the configured organisation's current claims. If the organisation does
+not exist yet, desired claims are shown as `CREATE` with an "organisation not yet
+created" detail. A desired domain already owned by another organisation is
+reported as a conflict error before any mutation.
 
 ## Applying configuration
 
@@ -145,9 +161,36 @@ Actions performed during apply:
 1. Creates the organisation if it does not already exist.
 2. Creates any missing applications. Existing applications remain unchanged.
 3. Configures alerting rules for each application.
-4. Mints a default conductor API key (`default-conductor-key`) when applications are created.
-5. If `--env-out` is specified, writes the generated keys to the target environment file. As a security safeguard, `relay apply` inspects git repositories and refuses to write secrets to an unignored path (`refusing to write secrets to unignored path ... inside git repository`).
-6. Reports a summary of changes applied.
+4. Reconciles domain claims inside the transaction: creates missing desired claims, keeps existing desired claims, and deletes claims for this organisation that are no longer declared. If a desired domain is already claimed by another organisation, apply fails with an error and rolls back the transaction.
+5. Mints a default conductor API key (`default-conductor-key`) when applications are created.
+6. If `--env-out` is specified, writes the generated keys to the target environment file. As a security safeguard, `relay apply` inspects git repositories and refuses to write secrets to an unignored path (`refusing to write secrets to unignored path ... inside git repository`).
+7. Reports a summary of changes applied.
 
 Data-plane entries are declared for `relay serve`, not applied by this command. See
 [Direct mode](direct.md) for the runtime behavior.
+
+## Provisioning identity directly
+
+Operators can bootstrap organisation domain claims and member roles without an
+OAuth-authenticated API call by using the direct database commands. They follow
+the same `--database-url`, `--embedded`, and `RELAY_DATABASE_URL` resolution as
+`relay apikey create`.
+
+```bash
+# Create the organisation if needed and claim a domain
+relay domain-claim add --org example --domain example.org
+
+# List and remove claims
+relay domain-claim list --org example
+relay domain-claim remove --org example --domain example.org
+
+# Grant or update a role for an existing user
+relay member grant --org example --user alice --role admin
+```
+
+`domain-claim add` applies the same trim, lowercase, and validation rules as the
+manifest and creates the organisation when it is missing. `domain-claim remove`
+and `domain-claim list` require an existing organisation. `member grant` is
+fail-closed: the organisation and user must already exist, and the role must be
+available to the organisation, including built-in global roles. Granting a role
+to an existing member updates that member's role.

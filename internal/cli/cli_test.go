@@ -24,7 +24,7 @@ import (
 
 func TestCommandTreeSubcommandsExist(t *testing.T) {
 	cmd := newRootCommand()
-	expected := []string{"version", "serve", "migrate", "apikey", "apply", "diff", "openapi", "test-conformance", "probe", "doctor"}
+	expected := []string{"version", "serve", "migrate", "apikey", "domain-claim", "member", "apply", "diff", "openapi", "test-conformance", "probe", "doctor"}
 	for _, name := range expected {
 		sub, _, err := cmd.Find([]string{name})
 		if err != nil || sub == nil || sub.Name() != name {
