@@ -64,6 +64,89 @@ func TestRenderer_RenderAll(t *testing.T) {
 	}
 }
 
+func TestRenderer_NestedLogPages(t *testing.T) {
+	tmpDocs := t.TempDir()
+	files := map[string]string{
+		"log.md": "# Change log\n\n* **Update**: [September 2026](logs/2026-09/) - Entries from September 2026.\n",
+		"logs/index.md": "# Documentation log entries\n\n* [September 2026](2026-09/index.md)\n",
+		"logs/2026-09/index.md": "# September 2026\n\nEntries from September 2026.\n",
+		"logs/2026-09/07-first.md": `---
+type: Log Entry
+title: "First entry"
+description: "First entry"
+kind: Update
+status: stable
+---
+
+First entry body.
+`,
+		"logs/2026-09/15-second.md": `---
+type: Log Entry
+title: "Second entry"
+description: "Second entry"
+kind: Update
+status: stable
+---
+
+Second entry body.
+`,
+	}
+	for rel, content := range files {
+		target := filepath.Join(tmpDocs, rel)
+		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+			t.Fatalf("mkdir %s: %v", rel, err)
+		}
+		if err := os.WriteFile(target, []byte(content), 0o644); err != nil {
+			t.Fatalf("write %s: %v", rel, err)
+		}
+	}
+
+	r, err := sitewiki.New(tmpDocs)
+	if err != nil {
+		t.Fatalf("sitewiki.New failed: %v", err)
+	}
+	tmpOut := t.TempDir()
+	if err := r.RenderAll(tmpDocs, tmpOut); err != nil {
+		t.Fatalf("RenderAll failed: %v", err)
+	}
+
+	logPage, err := os.ReadFile(filepath.Join(tmpOut, "wiki", "log.html"))
+	if err != nil {
+		t.Fatalf("read rendered log page: %v", err)
+	}
+	if !strings.Contains(string(logPage), `href="/wiki/logs/2026-09/index.html"`) {
+		t.Errorf("log page does not link the nested month index:\n%s", logPage)
+	}
+	if strings.Contains(string(logPage), `href="/wiki/logs/2026-09.html"`) {
+		t.Errorf("log page links a month as a flat html file:\n%s", logPage)
+	}
+
+	monthPage, err := os.ReadFile(filepath.Join(tmpOut, "wiki", "logs", "2026-09", "index.html"))
+	if err != nil {
+		t.Fatalf("read rendered month index: %v", err)
+	}
+	monthHTML := string(monthPage)
+	if !strings.Contains(monthHTML, `href="/wiki/logs/2026-09/07-first.html"`) {
+		t.Errorf("month index is missing the first entry link:\n%s", monthHTML)
+	}
+	if !strings.Contains(monthHTML, `href="/wiki/logs/2026-09/15-second.html"`) {
+		t.Errorf("month index is missing the second entry link:\n%s", monthHTML)
+	}
+	if strings.Index(monthHTML, "15-second.html") > strings.Index(monthHTML, "07-first.html") {
+		t.Errorf("month index does not list newest entries first:\n%s", monthHTML)
+	}
+
+	for _, rel := range []string{
+		"logs/index.html",
+		"logs/2026-09/07-first.html",
+		"logs/2026-09/15-second.html",
+	} {
+		if _, err := os.Stat(filepath.Join(tmpOut, "wiki", rel)); err != nil {
+			t.Errorf("expected rendered nested page wiki/%s: %v", rel, err)
+		}
+	}
+}
+
 func TestRenderer_SearchIndex(t *testing.T) {
 	tmpDocs := t.TempDir()
 	docContent := `---
