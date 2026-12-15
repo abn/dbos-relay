@@ -882,6 +882,12 @@ func TestDashboard_TokenContractParity(t *testing.T) {
 	if !strings.Contains(bundleStr, "appIds") {
 		t.Errorf("bundle should reference appIds")
 	}
+	if strings.Contains(bundleStr, `["*"]`) {
+		t.Errorf("bundle should not mint keys with wildcard permissions")
+	}
+	if !strings.Contains(bundleStr, "createAPIKey(this.orgName, name, [], appNames)") {
+		t.Errorf("bundle should mint keys with server-default permissions")
+	}
 }
 
 func TestDashboard_ForkWorkflowContract(t *testing.T) {

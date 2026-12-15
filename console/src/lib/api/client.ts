@@ -306,7 +306,7 @@ export class ApiClient {
   async createAPIKey(
     orgName: string,
     name: string,
-    permissions: string[] = ["*"],
+    permissions: string[] = [],
     appNames: string[] = []
   ): Promise<TokenCreated> {
     return this.request<TokenCreated>(

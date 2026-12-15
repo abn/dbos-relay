@@ -2453,7 +2453,7 @@ class DashboardApp {
     const appNames = appScope ? [appScope] : [];
 
     try {
-      const res = await this.client.createAPIKey(this.orgName, name, ["*"], appNames);
+      const res = await this.client.createAPIKey(this.orgName, name, [], appNames);
       this.renderKeyCreatedModal(name, res.token);
     } catch (err) {
       this.showToast(`Failed to create key: ${err.message}`, "error");
