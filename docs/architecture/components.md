@@ -2,6 +2,7 @@
 type: Reference
 title: Components
 description: The module boundaries and the data each one owns.
+order: 1
 status: draft
 ---
 

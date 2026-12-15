@@ -2,6 +2,7 @@
 type: Decision
 title: Dashboard web stack
 description: Use zero-dependency vanilla JavaScript runtime with esbuild asset bundling and bespoke SVG visualization for the embedded web dashboard.
+order: 9
 status: accepted
 ---
 

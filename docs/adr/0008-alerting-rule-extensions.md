@@ -2,6 +2,7 @@
 type: Decision
 title: ADR 0008 - Alerting Rule Types Alignment with OpenAPI Specification
 description: Reconcile supported alerting rule types with the OpenAPI specification.
+order: 8
 status: accepted
 ---
 

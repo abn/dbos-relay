@@ -2,6 +2,7 @@
 type: Decision
 title: ADR 0007 - Reject native Postgres extension
 description: Reject compiling native extensions to run inside the application system database.
+order: 7
 status: rejected
 ---
 

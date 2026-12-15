@@ -2,6 +2,7 @@
 type: Guide
 title: Contributor guide
 description: Conventions, workflow, and verification for a first change.
+order: 1
 status: draft
 ---
 

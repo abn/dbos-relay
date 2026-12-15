@@ -1,5 +1,6 @@
 ---
 type: Reference
+order: 8
 ---
 
 # Conformance Batteries Specification

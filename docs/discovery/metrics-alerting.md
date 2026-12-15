@@ -2,6 +2,7 @@
 type: Reference
 title: Metrics, alerting, and HA peer forwarding
 description: OpenMetrics and Prometheus metrics catalogue, alerting schemas, and HA peer forwarding conventions.
+order: 7
 status: draft
 ---
 

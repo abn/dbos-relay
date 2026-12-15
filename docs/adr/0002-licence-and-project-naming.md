@@ -2,6 +2,7 @@
 type: Decision
 title: ADR 0002 - MIT licence and naming constraints
 description: License under MIT and keep ecosystem trademarks out of the project identity.
+order: 2
 status: draft
 ---
 

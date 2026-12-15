@@ -2,6 +2,7 @@
 type: Decision
 title: ADR 0014 - Connector-optional positioning
 description: Position Relay as an open control plane alternative after the Conductor connector left the MIT SDKs.
+order: 14
 status: accepted
 ---
 

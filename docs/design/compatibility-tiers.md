@@ -2,6 +2,7 @@
 type: Reference
 title: Compatibility tiers
 description: The compatibility gates that order the work and define done.
+order: 2
 status: draft
 ---
 

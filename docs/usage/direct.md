@@ -2,6 +2,7 @@
 type: Guide
 title: Direct mode
 description: Run Relay against the application system database with no Conductor connector.
+order: 3
 status: stable
 ---
 

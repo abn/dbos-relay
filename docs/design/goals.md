@@ -2,6 +2,7 @@
 type: Reference
 title: Goals and non-goals
 description: The v1 boundary, stated as commitments and refusals.
+order: 1
 status: draft
 ---
 

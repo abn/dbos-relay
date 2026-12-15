@@ -2,6 +2,7 @@
 type: Decision
 title: ADR 0003 - Implementation language
 description: Build Relay in Go.
+order: 3
 status: stable
 ---
 

@@ -2,6 +2,7 @@
 type: Reference
 title: Recovery
 description: The executor liveness state machine and workflow recovery.
+order: 2
 status: draft
 ---
 

@@ -2,6 +2,7 @@
 type: Decision
 title: ADR 0011 - Dual-engine storage architecture and embedded mode
 description: Storage architecture establishing PostgreSQL as flagship production engine, pure-Go SQLite for embedded mode, Turso MVCC for scale-out, and future adoption of Turso PostgreSQL frontend.
+order: 11
 status: accepted
 ---
 

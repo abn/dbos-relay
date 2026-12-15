@@ -2,6 +2,7 @@
 type: Decision
 title: ADR 0006 - Reject tsnet executor connectivity tunnel
 description: Reject embedding mesh or reverse tunnel overlays for executor communication.
+order: 6
 status: rejected
 ---
 

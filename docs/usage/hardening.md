@@ -1,5 +1,6 @@
 ---
 type: HowTo
+order: 9
 ---
 
 # Production Hardening

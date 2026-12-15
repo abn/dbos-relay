@@ -2,6 +2,7 @@
 type: Reference
 title: Overview
 description: What Relay is and why it exists.
+order: 1
 tags: [project, introduction]
 status: draft
 ---

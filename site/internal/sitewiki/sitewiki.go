@@ -41,6 +41,10 @@ type Page struct {
 	Title   string
 	Type    string
 	Status  string
+	// Order places the page within its section; HasOrder keeps an explicit 0
+	// distinct from an unset frontmatter field.
+	Order        int
+	HasOrder     bool
 	Body         string // rendered HTML body (without H1, which is the title)
 	TOC          []TOCEntry
 	searchChunks []rawSearchChunk
@@ -135,6 +139,22 @@ func (r *Renderer) RenderAll(docsRoot, out string) error {
 			}
 		}
 	}
+	// The bundle keeps an index.md for every directory, but the documentation
+	// log is one page. Send the archive directory to the canonical log page
+	// instead of rendering a second month index.
+	for _, s := range r.sections {
+		if s.ID != "logs" {
+			continue
+		}
+		dir := filepath.Join(out, "wiki", "logs")
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return err
+		}
+		if err := os.WriteFile(filepath.Join(dir, "index.html"), []byte(logsRedirectHTML), 0o644); err != nil {
+			return err
+		}
+	}
+
 	// Write the shared stylesheet.
 	css, err := CSS()
 	if err != nil {
@@ -173,6 +193,20 @@ func (r *Renderer) RenderAll(docsRoot, out string) error {
 
 var brandTagRegex = regexp.MustCompile(`<span class="brand-tag">.*?</span>`)
 
+const logsRedirectHTML = `<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta http-equiv="refresh" content="0; url=/wiki/log.html">
+<link rel="canonical" href="/wiki/log.html">
+<title>Documentation log</title>
+</head>
+<body>
+<p>The documentation log is at <a href="/wiki/log.html">/wiki/log.html</a>.</p>
+</body>
+</html>
+`
+
 func (r *Renderer) syncLandingPageVersion(out string) error {
 	indexPath := filepath.Join(out, "index.html")
 	data, err := os.ReadFile(indexPath)
@@ -204,7 +238,7 @@ func (r *Renderer) load(root string) error {
 		"discovery":    "Discovery",
 		"adr":          "Decisions",
 		"contribution": "Contribution",
-		"logs":         "Documentation log entries",
+		"logs":         "Documentation log",
 	}
 	order := []string{"", "usage", "manual", "architecture", "design", "protocol", "testing", "discovery", "adr", "contribution"}
 	// Add any dirs not in the canonical order, sorted.
@@ -263,14 +297,8 @@ func (r *Renderer) loadTopLevel(root string) error {
 		sec.Pages = append(sec.Pages, p)
 	}
 	if len(sec.Pages) > 0 {
-		sort.Slice(sec.Pages, func(i, j int) bool {
-			if sec.Pages[i].Slug == "index" {
-				return true
-			}
-			if sec.Pages[j].Slug == "index" {
-				return false
-			}
-			return sec.Pages[i].Slug < sec.Pages[j].Slug
+		sortSectionPages(sec.Pages, "index", func(a, b Page) bool {
+			return a.Slug < b.Slug
 		})
 		r.sections = append(r.sections, sec)
 	}
@@ -300,6 +328,9 @@ func (r *Renderer) loadSection(dir, id, title string) (Section, error) {
 			return sec, err
 		}
 		rel = filepath.ToSlash(rel)
+		if id == "logs" && rel == "index.md" {
+			continue
+		}
 		slug := id + "/" + strings.TrimSuffix(rel, ".md")
 		p, err := r.parsePage(id, slug, f)
 		if err != nil {
@@ -307,14 +338,11 @@ func (r *Renderer) loadSection(dir, id, title string) (Section, error) {
 		}
 		sec.Pages = append(sec.Pages, p)
 	}
-	sort.Slice(sec.Pages, func(i, j int) bool {
-		if sec.Pages[i].Slug == id+"/index" {
-			return true
+	sortSectionPages(sec.Pages, id+"/index", func(a, b Page) bool {
+		if a.Title != b.Title {
+			return a.Title < b.Title
 		}
-		if sec.Pages[j].Slug == id+"/index" {
-			return false
-		}
-		return sec.Pages[i].Title < sec.Pages[j].Title
+		return a.Slug < b.Slug
 	})
 	for i := range sec.Pages {
 		p := &sec.Pages[i]
@@ -361,11 +389,56 @@ func (r *Renderer) loadSection(dir, id, title string) (Section, error) {
 
 // frontmatter holds the OKF fields we render.
 type frontmatter struct {
-	Title       string `yaml:"title"`
-	Type        string `yaml:"type"`
-	Description string `yaml:"description"`
-	Status      string `yaml:"status"`
-	OKFVersion  string `yaml:"okf_version"`
+	Title       string    `yaml:"title"`
+	Type        string    `yaml:"type"`
+	Description string    `yaml:"description"`
+	Status      string    `yaml:"status"`
+	OKFVersion  string    `yaml:"okf_version"`
+	Order       pageOrder `yaml:"order"`
+}
+
+// pageOrder is the optional frontmatter order. Only a YAML integer sets it;
+// another value type leaves the page unordered.
+type pageOrder struct {
+	Set   bool
+	Value int
+}
+
+func (o *pageOrder) UnmarshalYAML(n *yaml.Node) error {
+	if n.Kind != yaml.ScalarNode || n.Tag != "!!int" {
+		return nil
+	}
+	var v int
+	if err := n.Decode(&v); err != nil {
+		return nil
+	}
+	o.Set = true
+	o.Value = v
+	return nil
+}
+
+// sortSectionPages orders a section's pages with its index first, then any
+// explicit order from frontmatter, lowest first. Unordered pages follow the
+// ordered ones and ties fall back to the section's usual order.
+func sortSectionPages(pages []Page, indexSlug string, fallback func(a, b Page) bool) {
+	sort.Slice(pages, func(i, j int) bool {
+		a, b := pages[i], pages[j]
+		if a.Slug == indexSlug || b.Slug == indexSlug {
+			return a.Slug == indexSlug && b.Slug != indexSlug
+		}
+		if a.HasOrder || b.HasOrder {
+			if !a.HasOrder {
+				return false
+			}
+			if !b.HasOrder {
+				return true
+			}
+			if a.Order != b.Order {
+				return a.Order < b.Order
+			}
+		}
+		return fallback(a, b)
+	})
 }
 
 func (r *Renderer) parsePage(section, slug, file string) (Page, error) {
@@ -379,6 +452,10 @@ func (r *Renderer) parsePage(section, slug, file string) (Page, error) {
 	p.Type = fm.Type
 	p.Status = fm.Status
 	p.Title = fm.Title
+	if fm.Order.Set {
+		p.Order = fm.Order.Value
+		p.HasOrder = true
+	}
 
 	doc := r.md.Parser().Parse(text.NewReader(body))
 	src := body

@@ -2,6 +2,7 @@
 type: Reference
 title: Upstream client behaviour and conformance checklist
 description: Operational inventory of dbosctl commands, HTTP mappings, no-auth semantics, device authorization, and conformance checklist.
+order: 4
 status: draft
 ---
 

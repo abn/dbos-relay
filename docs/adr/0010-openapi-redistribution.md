@@ -2,6 +2,7 @@
 type: Decision
 title: ADR 0010 - Redistribution of OpenAPI interface specifications
 description: Interface copyright and attribution posture for vendored OpenAPI documents.
+order: 10
 status: stable
 ---
 

@@ -2,6 +2,7 @@
 type: Reference
 title: Terminology
 description: The vocabulary used across the wiki and the code.
+order: 3
 status: draft
 ---
 

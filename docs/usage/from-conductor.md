@@ -2,6 +2,7 @@
 type: Guide
 title: Migrating from Conductor
 description: Move a DBOS Transact application from Conductor to Relay without changing application code.
+order: 2
 status: stable
 ---
 

@@ -67,8 +67,8 @@ func TestRenderer_RenderAll(t *testing.T) {
 func TestRenderer_NestedLogPages(t *testing.T) {
 	tmpDocs := t.TempDir()
 	files := map[string]string{
-		"log.md": "# Change log\n\n* **Update**: [September 2026](logs/2026-09/) - Entries from September 2026.\n",
-		"logs/index.md": "# Documentation log entries\n\n* [September 2026](2026-09/index.md)\n",
+		"log.md":                "# Documentation log\n\n* **Update**: [September 2026](logs/2026-09/) - Entries from September 2026.\n",
+		"logs/index.md":         "# Documentation log\n\n* [September 2026](2026-09/index.md)\n",
 		"logs/2026-09/index.md": "# September 2026\n\nEntries from September 2026.\n",
 		"logs/2026-09/07-first.md": `---
 type: Log Entry
@@ -134,6 +134,23 @@ Second entry body.
 	}
 	if strings.Index(monthHTML, "15-second.html") > strings.Index(monthHTML, "07-first.html") {
 		t.Errorf("month index does not list newest entries first:\n%s", monthHTML)
+	}
+	if !strings.Contains(monthHTML, `href="/wiki/log.html">Documentation log</a>`) {
+		t.Errorf("month breadcrumb does not link the canonical log page:\n%s", monthHTML)
+	}
+	if !strings.Contains(monthHTML, `<li class="active"><a href="/wiki/log.html">Documentation log</a></li>`) {
+		t.Errorf("month sidebar does not mark the documentation log active:\n%s", monthHTML)
+	}
+
+	archivePage, err := os.ReadFile(filepath.Join(tmpOut, "wiki", "logs", "index.html"))
+	if err != nil {
+		t.Fatalf("read logs archive redirect: %v", err)
+	}
+	if !strings.Contains(string(archivePage), `url=/wiki/log.html`) {
+		t.Errorf("logs archive is not a redirect to the log page:\n%s", archivePage)
+	}
+	if strings.Contains(string(archivePage), `href="/wiki/logs/2026-09/index.html"`) {
+		t.Errorf("logs archive renders a duplicate month index:\n%s", archivePage)
 	}
 
 	for _, rel := range []string{
