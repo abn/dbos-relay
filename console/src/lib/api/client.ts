@@ -86,8 +86,18 @@ export class ApiClient {
     return this.request<{ status: string }>("/healthz");
   }
 
-  async getAuthStatus(): Promise<{ loginEnabled: boolean; authenticated: boolean }> {
-    return this.request<{ loginEnabled: boolean; authenticated: boolean }>("/auth/status");
+  async getAuthStatus(): Promise<{
+    loginEnabled: boolean;
+    authenticated: boolean;
+    method: "proxy" | "session" | "none";
+    proxyLogoutUrl?: string;
+  }> {
+    return this.request<{
+      loginEnabled: boolean;
+      authenticated: boolean;
+      method: "proxy" | "session" | "none";
+      proxyLogoutUrl?: string;
+    }>("/auth/status");
   }
 
   async logout(): Promise<void> {
