@@ -53,7 +53,7 @@ Discovery authorization and token endpoints must use HTTPS whenever `RELAY_OIDC_
 
 Endpoints:
 
-- `GET /auth/status` is public and side-effect free. It returns `{"loginEnabled": bool, "authenticated": bool, "method": "proxy" | "session" | "none"}` without a database lookup or user provisioning. `method` is `proxy` for an authenticated trusted-proxy request, `session` for a valid session cookie, and `none` otherwise. When `method` is `proxy` and `RELAY_PROXY_LOGOUT_URL` is configured, the response also includes `proxyLogoutUrl`. The response never exposes proxy secrets or session tokens.
+- `GET /auth/status` is public and side-effect free. It returns `{"loginEnabled": bool, "authenticated": bool, "method": "proxy" | "session" | "none"}` without a database lookup or user provisioning. `method` is `proxy` for an authenticated trusted-proxy request, `session` for a valid session cookie, and `none` otherwise. When `method` is `proxy` and `RELAY_PROXY_LOGOUT_URL` is configured, the response also includes `proxyLogoutUrl`. When trusted proxy credentials are present but `proxy` is disallowed by `RELAY_AUTH_METHODS`, the response reports `authenticated: false`, `method: "none"`, and no `proxyLogoutUrl` without falling back to a session cookie. When `session` is disallowed, a session cookie is not reported and `loginEnabled` is false. The response never exposes proxy secrets or session tokens.
 - `GET /auth/login` starts the flow and accepts an optional relative `return_to` path, defaulting to `/`. Unsafe destinations are discarded in favor of `/`. The flow stores signed state, nonce, and PKCE verifier data in an HttpOnly cookie scoped to `/auth` for about ten minutes.
 - `GET /auth/callback` validates the signed state and nonce, exchanges the authorization code with the PKCE verifier, validates the ID token, provisions the user with the same domain-claim and organization rules as OIDC bearer login, sets the session cookie, clears the state cookie, and redirects to the safe `return_to` path. Errors return RFC 9457 problem responses and never redirect to an untrusted URL.
 - `POST /auth/logout` clears the session cookie and returns 204. When browser login is enabled it requires an `Origin` header matching the origin of `RELAY_PUBLIC_URL`; a missing or cross-origin `Origin` returns 403 without clearing the cookie. When browser login is disabled, logout clears any session cookie and returns 204 without an origin check so API-key and bearer sign-out still works cleanly.
@@ -61,6 +61,23 @@ Endpoints:
 The `relay_session` cookie is signed with HMAC-SHA256 using `RELAY_INTERNAL_SECRET`, contains only the subject and expiry, and never contains an access token. It is HttpOnly, SameSite=Lax, scoped to `/`, marked Secure when `RELAY_PUBLIC_URL` is https, and expires after 12 hours by default. `GET /auth/status`, `GET /auth/login`, `GET /auth/callback`, and `POST /auth/logout` responses set `Cache-Control: no-store` and `Referrer-Policy: no-referrer`.
 
 Authentication precedence is an explicit `Authorization` header or query bearer token, then trusted proxy identity headers, then a valid session cookie. Cookie-authenticated requests using methods other than GET, HEAD, or OPTIONS must send an `Origin` header matching the origin of `RELAY_PUBLIC_URL`; a missing or cross-origin `Origin` returns 403. Bearer, API key, and trusted proxy requests are not subject to the cookie origin check.
+
+## Restricting authentication methods
+
+By default Relay accepts every HTTP API authentication method: OIDC bearer tokens, API keys, trusted proxy identity headers, and browser sessions. Set `RELAY_AUTH_METHODS` to a comma-separated allowlist of `bearer`, `api_key`, `proxy`, and `session` to restrict which methods are accepted. Surrounding whitespace around entries is ignored. An unset or empty variable allows every method. Whitespace-only values, empty entries, unknown values, `local`, `none`, and duplicates are rejected at startup. Leaving `session` out while `RELAY_OIDC_CLIENT_ID` is set is also rejected, because the browser login flow would be unusable.
+
+A deployment behind an identity-aware gateway can accept only gateway-asserted identity:
+
+```bash
+export RELAY_TRUSTED_PROXY_CIDRS="10.0.0.0/8"
+export RELAY_TRUSTED_PROXY_SECRET="replace-with-a-shared-secret"
+export RELAY_INTERNAL_SECRET="replace-with-a-strong-random-secret"
+export RELAY_AUTH_METHODS="proxy"
+```
+
+Relay determines the credential path first: an explicit `Authorization` header or `?token=` query parameter is an API key when the token starts with `dbos_` and a bearer token otherwise; trusted proxy headers are proxy; a valid session cookie is session. If that method is not in `RELAY_AUTH_METHODS`, Relay returns 401 with detail `Authentication method not allowed` and does not authenticate, provision, or fall back to another method. For example, with `RELAY_AUTH_METHODS="proxy"`, a request carrying an `Authorization` header and valid proxy headers is rejected instead of using the proxy headers. Malformed bearer headers and requests with no credentials keep their existing error details.
+
+`RELAY_AUTH_METHODS` applies to HTTP API authentication; WebSocket executor authentication is unchanged. The allowlist does not enable authentication on its own, and an explicit method path still takes precedence over lower-precedence methods. Omitting `session` makes browser login unavailable: `/auth/login` and `/auth/callback` return 404, `/auth/status` reports no authenticated session and `loginEnabled: false`, and session cookies are rejected with 401 `Authentication method not allowed`; `/auth/logout` still clears the cookie. Omitting `proxy` makes `/auth/status` ignore trusted proxy headers and omit `proxyLogoutUrl` without falling back to a session cookie.
 
 ## Authenticating through a gateway
 
@@ -94,7 +111,7 @@ Configuration contract:
 - `RELAY_TRUSTED_PROXY_SECRET` is optional. When set, trusted proxy requests must carry `X-Relay-Proxy-Secret` matching the configured value in constant time. Setting the secret without `RELAY_TRUSTED_PROXY_CIDRS` is rejected. When `RELAY_TRUSTED_PROXY_CIDRS` is configured without the secret, Relay logs a startup warning because any source inside those prefixes can assert proxy identity headers.
 - `RELAY_PROXY_LOGOUT_URL` is optional. When set, Relay trims surrounding whitespace and requires an absolute `http` or `https` URL with a host and no embedded userinfo. Query strings are allowed. Relay returns it as `proxyLogoutUrl` only in `/auth/status` responses authenticated by a trusted proxy. The console hides sign-in affordances for proxy-authenticated sessions and renders a sign-out button that clears any locally saved API key, makes a best-effort `POST /auth/logout` to clear a Relay session cookie, and then navigates to this gateway logout URL; when the variable is unset, the console hides sign-out for those sessions.
 - Proxy authentication counts as authentication being enabled, so `RELAY_INTERNAL_SECRET` is required. `RELAY_OIDC_ISSUER` and `RELAY_OIDC_AUDIENCE` are not required for proxy-only deployments.
-- An explicit `Authorization` header or `?token=` query parameter always takes precedence over proxy headers, whether or not OIDC is configured. In a proxy-only deployment, a stray bearer or query token is treated as an explicit bearer credential and fails with 401 `OIDC validator not configured`; the proxy identity is not used.
+- An explicit `Authorization` header or `?token=` query parameter always takes precedence over proxy headers, whether or not OIDC is configured. In a proxy-only deployment, a stray bearer or query token is treated as an explicit bearer credential and fails with 401 `OIDC validator not configured` when bearer authentication is allowed, or 401 `Authentication method not allowed` when the credential method is excluded by `RELAY_AUTH_METHODS`; the proxy identity is not used.
 
 Header contract:
 
