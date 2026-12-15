@@ -68,6 +68,7 @@ This document provides the definitive manual acceptance test checklist for verif
 - [ ] **Step Inspection Drawer & Modal**:
   - Clicking any step node in the DAG opens the step inspection drawer or modal.
   - Verify drawer displays step ID, name, status, start and completion timestamps, and JSON viewer for output/result or error stacks.
+  - Verify opaque non-JSON outputs, such as base64 Python pickle, display a format label, encoding and size summary, a note that Relay does not deserialize the value, and a collapsed raw payload control with working Copy and Expand actions.
   - If a step spawned child workflows, verify child cards display quick-navigation action pills.
 - [ ] **Live Telemetry & Hotkeys**:
   - Verify the telemetry selector allows switching between Stream (SSE), 2s, 5s, 15s intervals, and Off.

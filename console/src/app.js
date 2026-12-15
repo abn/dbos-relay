@@ -2,7 +2,7 @@
 
 import { ApiClient } from "./lib/api/client.js";
 import { renderStatusPill } from "./lib/components/StatusPill.js";
-import { renderJsonViewer } from "./lib/components/JsonViewer.js";
+import { analyzePayload, renderJsonViewer } from "./lib/components/JsonViewer.js";
 import { renderWorkflowDAG } from "./lib/components/WorkflowDAG.js";
 
 class DashboardApp {
@@ -1865,16 +1865,24 @@ class DashboardApp {
     const root = document.getElementById("modal-root");
     if (!root) return;
 
-    let parsed = null;
-    let isJson = false;
-    try {
-      parsed = JSON.parse(raw);
-      isJson = true;
-    } catch {
-      isJson = false;
+    const payload = analyzePayload(raw);
+    let formatted = raw;
+    if (payload.kind === "json") {
+      formatted = JSON.stringify(payload.value, null, 2);
+    } else if (payload.kind === "text") {
+      formatted = payload.text;
+    } else if (payload.kind === "opaque") {
+      formatted = payload.payload;
     }
 
-    const formatted = isJson ? JSON.stringify(parsed, null, 2) : raw;
+    const opaqueHeader = payload.kind === "opaque" ? `
+              <div class="opaque-modal-summary">
+                <span class="badge badge-neutral">${escapeHtml(payload.format)}</span>
+                <span>${escapeHtml(payload.encoding)}</span>
+                <span>${escapeHtml(payload.sizeLabel)} (${escapeHtml(payload.charCountLabel)} base64 chars)</span>
+              </div>
+              <p class="opaque-note">${escapeHtml(payload.note)}</p>
+    ` : "";
 
     root.innerHTML = `
       <div class="modal-overlay" data-action="closeModalOverlay" role="dialog" aria-modal="true" aria-labelledby="payload-modal-title">
@@ -1889,9 +1897,10 @@ class DashboardApp {
             <div class="json-viewer" id="modal-expanded-viewer">
               <div class="json-header">
                 <span class="json-title">${escapeHtml(title)}</span>
-                <button class="btn btn-xs btn-secondary copy-btn" data-copy="${escapeHtml(raw)}">Copy Payload</button>
+                <button class="btn btn-xs btn-secondary copy-btn" data-copy="${escapeHtml(payload.kind === "opaque" ? payload.payload : raw)}">Copy Payload</button>
               </div>
-              <pre class="json-content" style="max-height: 55vh;"><code>${escapeHtml(formatted)}</code></pre>
+              ${opaqueHeader}
+              <pre class="json-content${payload.kind === "opaque" ? " opaque-raw" : ""}" style="max-height: 55vh;"><code>${escapeHtml(formatted)}</code></pre>
             </div>
           </div>
           <div class="modal-footer">
@@ -3531,7 +3540,7 @@ window.addEventListener("DOMContentLoaded", () => {
 });
 
 document.addEventListener("click", (e) => {
-  let target = e.target.closest("[data-navigate], [data-app-change], [data-action], [data-cancel-wf], [data-resume-wf], [data-restart-wf], [data-wf-tab], [data-pause-schedule], [data-resume-schedule], [data-trigger-schedule], [data-delete-rule], [data-revoke-key], [data-copy-and-close], [data-json-mode]");
+  let target = e.target.closest("[data-navigate], [data-app-change], [data-action], [data-cancel-wf], [data-resume-wf], [data-restart-wf], [data-wf-tab], [data-pause-schedule], [data-resume-schedule], [data-trigger-schedule], [data-delete-rule], [data-revoke-key], [data-copy-and-close], [data-copy], [data-json-mode]");
   if (!target) {
     if (e.target.hasAttribute("data-action") && e.target.getAttribute("data-action") === "closeModalOverlay") {
       window.app.closeModal();
@@ -3541,18 +3550,18 @@ document.addEventListener("click", (e) => {
     if (dagNode) {
       window.selectStep(dagNode.getAttribute("data-step-json"));
     }
-    // Check json viewer copy
-    let copyBtn = e.target.closest("[data-copy]");
-    if (copyBtn) {
-      navigator.clipboard.writeText(copyBtn.getAttribute("data-copy")).then(() => {
-        copyBtn.innerText = "Copied!";
-        setTimeout(() => copyBtn.innerText = "Copy", 1500);
-      });
-    }
     return;
   }
 
-  if (target.dataset.navigate) {
+  if (target.hasAttribute("data-copy")) {
+    const copyBtn = target.closest("[data-copy]");
+    const restoreLabel = copyBtn.textContent;
+    navigator.clipboard.writeText(copyBtn.getAttribute("data-copy")).then(() => {
+      copyBtn.textContent = "Copied!";
+      setTimeout(() => copyBtn.textContent = restoreLabel, 1500);
+    });
+  }
+  else if (target.dataset.navigate) {
     const navPath = target.dataset.navigate.replace(/'/g, '');
     const wfApp = target.dataset.wfApp || (target.closest("[data-wf-app]") ? target.closest("[data-wf-app]").dataset.wfApp : "");
     if (wfApp) {

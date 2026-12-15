@@ -377,19 +377,16 @@
     if (data === void 0 || data === null || data === "") {
       return `<div class="json-viewer empty"><em>No data</em></div>`;
     }
+    const payload = analyzePayload(data);
+    if (payload.kind === "opaque") {
+      return renderOpaqueViewer(payload, title);
+    }
     let formatted = "";
-    let raw = "";
-    if (typeof data === "string") {
-      raw = data;
-      try {
-        const parsed = JSON.parse(data);
-        formatted = syntaxHighlight(JSON.stringify(parsed, null, 2));
-      } catch {
-        formatted = `<span class="json-string">${escapeHtml2(data)}</span>`;
-      }
+    const raw = payload.raw;
+    if (payload.kind === "json") {
+      formatted = syntaxHighlight(JSON.stringify(payload.value, null, 2));
     } else {
-      raw = JSON.stringify(data, null, 2);
-      formatted = syntaxHighlight(raw);
+      formatted = `<span class="json-string">${escapeHtml2(payload.text)}</span>`;
     }
     const id = "json-" + Math.random().toString(36).substring(2, 9);
     return `
@@ -413,6 +410,90 @@
       <pre class="json-content"><code class="json-view-decoded">${formatted}</code><code class="json-view-raw" style="display:none;">${escapeHtml2(raw)}</code></pre>
     </div>
   `;
+  }
+  function analyzePayload(data) {
+    if (typeof data === "string") {
+      try {
+        const parsed = JSON.parse(data);
+        if (typeof parsed === "string") {
+          const opaque = detectOpaquePayload(parsed);
+          if (opaque) return opaque;
+        }
+        return { kind: "json", value: parsed, raw: data };
+      } catch {
+        const opaque = detectOpaquePayload(data);
+        if (opaque) return opaque;
+        return { kind: "text", text: data, raw: data };
+      }
+    }
+    return { kind: "json", value: data, raw: JSON.stringify(data, null, 2) };
+  }
+  function detectOpaquePayload(value) {
+    if (typeof value !== "string" || value.length < 8) return null;
+    if (value.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(value)) return null;
+    let prefix = "";
+    try {
+      prefix = atob(value.slice(0, Math.min(value.length, 16)));
+    } catch {
+      return null;
+    }
+    if (prefix.length >= 2 && prefix.charCodeAt(0) === 128) {
+      const protocol = prefix.charCodeAt(1);
+      if (protocol >= 2 && protocol <= 5) {
+        const padding = value.endsWith("==") ? 2 : value.endsWith("=") ? 1 : 0;
+        const bytes = value.length / 4 * 3 - padding;
+        return {
+          kind: "opaque",
+          format: "Python pickle",
+          encoding: `base64 encoded, protocol ${protocol}`,
+          sizeLabel: formatByteSize(bytes),
+          charCountLabel: value.length.toLocaleString(),
+          note: "Relay does not deserialize Python pickle payloads. Return JSON from the step to inspect its fields here.",
+          payload: value
+        };
+      }
+    }
+    return null;
+  }
+  function renderOpaqueViewer(payload, title) {
+    return `
+    <div class="json-viewer json-viewer-opaque">
+      <div class="json-header">
+        <div class="json-header-left">
+          <span class="json-title">${escapeHtml2(title)}</span>
+          <span class="badge badge-neutral">${escapeHtml2(payload.format)}</span>
+        </div>
+        <div class="json-header-right">
+          <button class="btn btn-xs btn-secondary" data-action="expandPayload" data-payload-title="${escapeHtml2(title)}" data-payload-raw="${escapeHtml2(payload.payload)}" type="button" title="Expand to fullscreen modal">
+            <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg>
+            <span style="margin-left:4px;">Expand</span>
+          </button>
+          <button class="btn btn-xs btn-secondary copy-btn" data-copy="${escapeHtml2(payload.payload)}" type="button">Copy</button>
+        </div>
+      </div>
+      <div class="opaque-summary">
+        <div class="opaque-fact">
+          <span class="opaque-fact-label">Encoding</span>
+          <span class="opaque-fact-value">${escapeHtml2(payload.encoding)}</span>
+        </div>
+        <div class="opaque-fact">
+          <span class="opaque-fact-label">Size</span>
+          <span class="opaque-fact-value">${escapeHtml2(payload.sizeLabel)} (${escapeHtml2(payload.charCountLabel)} base64 chars)</span>
+        </div>
+      </div>
+      <p class="opaque-note">${escapeHtml2(payload.note)}</p>
+      <details class="opaque-raw-details">
+        <summary>Show raw payload</summary>
+        <pre class="json-content opaque-raw"><code>${escapeHtml2(payload.payload)}</code></pre>
+      </details>
+    </div>
+  `;
+  }
+  function formatByteSize(bytes) {
+    if (bytes < 1024) return `${bytes} B`;
+    const kb = bytes / 1024;
+    if (kb < 1024) return `${kb.toFixed(kb >= 100 ? 0 : 1)} KB`;
+    return `${(kb / 1024).toFixed(1)} MB`;
   }
   function syntaxHighlight(json) {
     const escaped = escapeHtml2(json);
@@ -2518,15 +2599,23 @@
     openExpandPayloadModal(title, raw) {
       const root = document.getElementById("modal-root");
       if (!root) return;
-      let parsed = null;
-      let isJson = false;
-      try {
-        parsed = JSON.parse(raw);
-        isJson = true;
-      } catch {
-        isJson = false;
+      const payload = analyzePayload(raw);
+      let formatted = raw;
+      if (payload.kind === "json") {
+        formatted = JSON.stringify(payload.value, null, 2);
+      } else if (payload.kind === "text") {
+        formatted = payload.text;
+      } else if (payload.kind === "opaque") {
+        formatted = payload.payload;
       }
-      const formatted = isJson ? JSON.stringify(parsed, null, 2) : raw;
+      const opaqueHeader = payload.kind === "opaque" ? `
+              <div class="opaque-modal-summary">
+                <span class="badge badge-neutral">${escapeHtml4(payload.format)}</span>
+                <span>${escapeHtml4(payload.encoding)}</span>
+                <span>${escapeHtml4(payload.sizeLabel)} (${escapeHtml4(payload.charCountLabel)} base64 chars)</span>
+              </div>
+              <p class="opaque-note">${escapeHtml4(payload.note)}</p>
+    ` : "";
       root.innerHTML = `
       <div class="modal-overlay" data-action="closeModalOverlay" role="dialog" aria-modal="true" aria-labelledby="payload-modal-title">
         <div class="modal-dialog modal-dialog-large" role="document">
@@ -2540,9 +2629,10 @@
             <div class="json-viewer" id="modal-expanded-viewer">
               <div class="json-header">
                 <span class="json-title">${escapeHtml4(title)}</span>
-                <button class="btn btn-xs btn-secondary copy-btn" data-copy="${escapeHtml4(raw)}">Copy Payload</button>
+                <button class="btn btn-xs btn-secondary copy-btn" data-copy="${escapeHtml4(payload.kind === "opaque" ? payload.payload : raw)}">Copy Payload</button>
               </div>
-              <pre class="json-content" style="max-height: 55vh;"><code>${escapeHtml4(formatted)}</code></pre>
+              ${opaqueHeader}
+              <pre class="json-content${payload.kind === "opaque" ? " opaque-raw" : ""}" style="max-height: 55vh;"><code>${escapeHtml4(formatted)}</code></pre>
             </div>
           </div>
           <div class="modal-footer">
@@ -4074,7 +4164,7 @@
     window.app.init();
   });
   document.addEventListener("click", (e) => {
-    let target = e.target.closest("[data-navigate], [data-app-change], [data-action], [data-cancel-wf], [data-resume-wf], [data-restart-wf], [data-wf-tab], [data-pause-schedule], [data-resume-schedule], [data-trigger-schedule], [data-delete-rule], [data-revoke-key], [data-copy-and-close], [data-json-mode]");
+    let target = e.target.closest("[data-navigate], [data-app-change], [data-action], [data-cancel-wf], [data-resume-wf], [data-restart-wf], [data-wf-tab], [data-pause-schedule], [data-resume-schedule], [data-trigger-schedule], [data-delete-rule], [data-revoke-key], [data-copy-and-close], [data-copy], [data-json-mode]");
     if (!target) {
       if (e.target.hasAttribute("data-action") && e.target.getAttribute("data-action") === "closeModalOverlay") {
         window.app.closeModal();
@@ -4083,16 +4173,16 @@
       if (dagNode) {
         window.selectStep(dagNode.getAttribute("data-step-json"));
       }
-      let copyBtn = e.target.closest("[data-copy]");
-      if (copyBtn) {
-        navigator.clipboard.writeText(copyBtn.getAttribute("data-copy")).then(() => {
-          copyBtn.innerText = "Copied!";
-          setTimeout(() => copyBtn.innerText = "Copy", 1500);
-        });
-      }
       return;
     }
-    if (target.dataset.navigate) {
+    if (target.hasAttribute("data-copy")) {
+      const copyBtn = target.closest("[data-copy]");
+      const restoreLabel = copyBtn.textContent;
+      navigator.clipboard.writeText(copyBtn.getAttribute("data-copy")).then(() => {
+        copyBtn.textContent = "Copied!";
+        setTimeout(() => copyBtn.textContent = restoreLabel, 1500);
+      });
+    } else if (target.dataset.navigate) {
       const navPath = target.dataset.navigate.replace(/'/g, "");
       const wfApp = target.dataset.wfApp || (target.closest("[data-wf-app]") ? target.closest("[data-wf-app]").dataset.wfApp : "");
       if (wfApp) {
