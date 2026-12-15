@@ -3,7 +3,7 @@ module github.com/abn/relay
 go 1.26.7
 
 require (
-	github.com/coder/websocket v1.8.15
+	github.com/coder/websocket v1.8.16
 	github.com/dbos-inc/dbos-transact-golang v1.7.0
 	github.com/golang-migrate/migrate/v4 v4.20.1
 	github.com/google/uuid v1.6.0
