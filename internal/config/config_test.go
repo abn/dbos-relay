@@ -422,6 +422,76 @@ func TestLoadRejectsInvalidPublicURL(t *testing.T) {
 	}
 }
 
+func TestLoadProxyLogoutURL(t *testing.T) {
+	const queryURL = "https://gateway.example.org/logout?client_id=relay&post_logout_redirect_uri=https%3A%2F%2Frelay.example.org"
+	cases := []struct {
+		name string
+		raw  string
+		want string
+	}{
+		{name: "https with query", raw: queryURL, want: queryURL},
+		{name: "trimmed http with query", raw: " \thttp://gateway.example.org/logout?tenant=1\n", want: "http://gateway.example.org/logout?tenant=1"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := config.Load(env(map[string]string{
+				"RELAY_DATABASE_URL":        "postgres://localhost/relay",
+				"RELAY_INTERNAL_SECRET":     "internal-secret",
+				"RELAY_TRUSTED_PROXY_CIDRS": "10.0.0.0/8",
+				"RELAY_PROXY_LOGOUT_URL":    tc.raw,
+			}))
+			if err != nil {
+				t.Fatalf("Load: %v", err)
+			}
+			if got.ProxyLogoutURL != tc.want {
+				t.Errorf("ProxyLogoutURL = %q, want %q", got.ProxyLogoutURL, tc.want)
+			}
+		})
+	}
+
+	got, err := config.Load(env(map[string]string{
+		"RELAY_DATABASE_URL":        "postgres://localhost/relay",
+		"RELAY_INTERNAL_SECRET":     "internal-secret",
+		"RELAY_TRUSTED_PROXY_CIDRS": "10.0.0.0/8",
+	}))
+	if err != nil {
+		t.Fatalf("Load without logout URL: %v", err)
+	}
+	if got.ProxyLogoutURL != "" {
+		t.Errorf("ProxyLogoutURL = %q, want empty when unset", got.ProxyLogoutURL)
+	}
+}
+
+func TestLoadRejectsInvalidProxyLogoutURL(t *testing.T) {
+	invalid := []string{
+		" \t\n",
+		"://bad",
+		"https://%",
+		"ftp://gateway.example.org/logout",
+		"javascript:alert(1)",
+		"https:///logout",
+		"//gateway.example.org/logout",
+		"https://user:pass@gateway.example.org/logout",
+		"https://user@gateway.example.org/logout",
+	}
+	for _, raw := range invalid {
+		t.Run(raw, func(t *testing.T) {
+			_, err := config.Load(env(map[string]string{
+				"RELAY_DATABASE_URL":        "postgres://localhost/relay",
+				"RELAY_PROXY_LOGOUT_URL":    raw,
+				"RELAY_INTERNAL_SECRET":     "internal-secret",
+				"RELAY_TRUSTED_PROXY_CIDRS": "10.0.0.0/8",
+			}))
+			if err == nil {
+				t.Fatal("want error for malformed RELAY_PROXY_LOGOUT_URL")
+			}
+			if !strings.Contains(err.Error(), "RELAY_PROXY_LOGOUT_URL") {
+				t.Fatalf("error should mention RELAY_PROXY_LOGOUT_URL, got %q", err)
+			}
+		})
+	}
+}
+
 func TestLoadRejectsClientSecretWithoutClientID(t *testing.T) {
 	_, err := config.Load(env(map[string]string{
 		"RELAY_DATABASE_URL":       "postgres://localhost/relay",
