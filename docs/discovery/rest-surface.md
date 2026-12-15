@@ -232,11 +232,13 @@ or are deferred to later compatibility tiers:
      See [the protocol reference](../protocol/executor-ws.md).
 
 7. **Autoscaling queue partition restriction**:
-   * The 2026-09-30 contract drops "not be partitioned" from the
-     `AutoscalePolicy.queue` description and adds per-partition limits to
-     `Queue`. Relay still rejects partitioned queues on a policy write,
-     which is stricter than the current contract; reconciling the two is
-     an open question. See [Autoscaling](../usage/autoscaling.md).
+   * The 2026-09-30 contract dropped "not be partitioned" from the
+     `AutoscalePolicy.queue` description and added per-partition limits
+     to `Queue`. Relay accepted partitioned queues on 2026-12-15, sizing
+     them by queue-wide concurrency parameters and ignoring per-partition
+     limits, matching the public Conductor autoscaling docs
+     ([upstream autoscaling docs](https://docs.dbos.dev/production/autoscaling),
+     confirmed 2026-12-15). The divergence is resolved.
 
 9. **Application name length**:
    * The 2026-09-30 contract raises the `appName` path parameter maximum

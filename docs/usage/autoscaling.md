@@ -31,9 +31,12 @@ curl -X PUT "$RELAY/v2/orgs/my-org/apps/my-app/autoscaling-policy" \
 
 Relay validates the queue against a running executor before storing the
 policy. The queue must exist and must have a worker concurrency set;
-otherwise the write is rejected with 400. Relay also rejects partitioned
-queues for now, although the 2026-09-30 contract no longer forbids them
-(recorded in [REST surface](../discovery/rest-surface.md)). The
+otherwise the write is rejected with 400. Partitioned queues are
+accepted: they are sized by their queue-wide concurrency parameters
+(`workerConcurrency` and `concurrency`), and per-partition limits are
+ignored, matching the public Conductor autoscaling docs
+([upstream autoscaling docs](https://docs.dbos.dev/production/autoscaling),
+confirmed 2026-12-15). The
 optional `rollout` section caps old versions during rollouts:
 
 ```json
@@ -80,7 +83,11 @@ desiredExecutors = ceil(queueDepth / workerConcurrency)
 ```
 
 A queue-level concurrency limit additionally caps the recommendation at
-`ceil(concurrency / workerConcurrency)`. The latest version is always
+`ceil(concurrency / workerConcurrency)`. Partitioned queues are sized
+by these same queue-wide parameters; per-partition limits are not
+considered, as documented in the public Conductor autoscaling docs
+([upstream autoscaling docs](https://docs.dbos.dev/production/autoscaling),
+confirmed 2026-12-15). The latest version is always
 reported with at least one executor; an old version with no remaining
 work is omitted, which signals that its deployment can be deleted.
 `maxExecutorsForOldApplicationVersions` caps every old version, and at
@@ -120,6 +127,6 @@ spec:
 
 | Status | Meaning |
 | --- | --- |
-| `400` | The policy names no queue, an unknown or partitioned queue, a queue without worker concurrency, or a negative rollout cap. |
+| `400` | The policy names no queue, an unknown queue, a queue without worker concurrency, or a negative rollout cap. |
 | `404` | No autoscaling policy is stored, or the requested version was never registered. |
 | `502` / `503` | No healthy executor answered the queue or backlog query. |
