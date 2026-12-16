@@ -816,7 +816,7 @@ export DBOS__CONDUCTOR_KEY=...</code></pre>
           <h3>Direct</h3>
           <span class="mode-tag">No connector</span>
         </div>
-        <p>For Go 1.7 and 1.8, Python 3.3 and 3.4, and TypeScript 5.3 and 5.4. Relay reads and controls the application through its system database using DBOS's MIT Go client. Schema 123 through 125.</p>
+        <p>For Go 1.11.0, Python 3.8.0, and TypeScript 5.8 at schema 142. Relay reads and controls the application through its system database using DBOS's MIT Go client, and never adds to or changes the application schema. Applications at schema 123 through 125 stay on the previous Relay release line while they upgrade; that line remains supported for at least six months after this release, with the sunset date in the release notes, and receives fixes, not features.</p>
         <pre><code>data_plane:
   checkout:
     connection_string_from:

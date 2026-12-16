@@ -1,7 +1,7 @@
 ---
 type: Reference
 title: Supported SDKs
-description: The Attached mode ceiling, the Direct mode schema window, and the checks for each.
+description: The Attached mode ceiling, the Direct mode schema generation, and the checks for each.
 order: 11
 status: draft
 ---
@@ -18,15 +18,16 @@ temporary ceiling.
 **Direct mode** connects to the application's system database through the
 official MIT Go client. It is bounded by the system database schema, not by the
 SDK version. It is the path for applications on post-split SDK releases. See
-[ADR 0015](../adr/0015-direct-mode-system-database.md).
+[ADR 0015](../adr/0015-direct-mode-system-database.md) and [ADR
+0017](../adr/0017-direct-schema-generation-policy.md).
 
-Direct mode is implemented for the supported schema window. PostgreSQL and
-SQLite application system databases are supported and tested; SQLite-compatible
-engines such as Turso are compatible through the client's SQLite driver but are
-not covered by Relay's tests. The engine and recovery path are covered by
-hermetic SQLite tests and live PostgreSQL data-plane tests; the probe is covered
-by liveness tests. Python and TypeScript cross-language coverage lives in
-`tests/direct`.
+Direct mode is implemented against the current schema generation, 142.
+PostgreSQL and SQLite application system databases are supported and tested;
+SQLite-compatible engines such as Turso are compatible through the client's
+SQLite driver but are not covered by Relay's tests. The engine and recovery path
+are covered by hermetic SQLite tests and live PostgreSQL data-plane tests; the
+probe is covered by liveness tests. Python and TypeScript cross-language
+coverage lives in `tests/direct`.
 
 The two boundaries are recorded here, with the evidence behind each one.
 
@@ -34,9 +35,9 @@ The two boundaries are recorded here, with the evidence behind each one.
 
 | SDK | Attached mode | Direct mode |
 |---|---|---|
-| Go | `v1.6.0` and below | schema 123 through 125, through the Go client |
-| Python | `3.2.0` and below | schema 123 through 125, through the Go client |
-| TypeScript | `5.2.11` and below | schema 123 through 125, through the Go client |
+| Go | `v1.6.0` and below | schema 142, through the Go client |
+| Python | `3.2.0` and below | schema 142, through the Go client |
+| TypeScript | `5.2.11` and below | schema 142, through the Go client |
 | Java | `1.2.0` and below | not yet; Java `1.2.0` (schema 114) uses Attached mode |
 
 The Attached ceiling is an upper bound, not a recommendation. Any version at or
@@ -51,21 +52,34 @@ Attached mode. Its recovery path is covered by the dedicated Java recovery cell
 at schema 114; see [Migrating from Conductor](from-conductor.md) for the cutover
 checks.
 
-The Direct window is a schema window, not an SDK window. Both post-split
-cohorts are covered: schema 123 (Go `v1.7.0`, Python `3.3.0`, TypeScript
-`5.3.0`) and schema 125 (Go `v1.8.0`, Python `3.4.0`, TypeScript `5.4.0`).
-Newer schemas are tolerated by the client's migration check until the pin is
-raised, but they are not claimed as tested. A schema below 123 is refused and
-the application uses Attached mode. Relay fails Direct mutations closed with
-HTTP 409 Conflict when the schema is newer than 125 (126 and above) or its
-version cannot be confirmed; reads remain available.
+Direct mode follows the schema generation, not the SDK version. This release's
+engine requires generation 142, the current release of Go `v1.11.0`, Python
+`3.8.0`, and TypeScript `v5.8`. Applications at schema 123 through 125 stay on
+the previous Relay release line during a bounded transition while they upgrade
+their application schema with their DBOS SDK's system schema migration command.
+That line remains the legacy path
+for at least six months after this release ships; the exact sunset date is in
+the release notes, and it receives fixes, not features. Schema 130 and the
+intermediate Python and TypeScript generations are migration targets: upgrade
+with the SDK's system schema migration command rather than expecting a runtime
+for each generation. A schema
+below the required generation is refused at client initialization with a
+diagnostic that names the detected version, the required version, and the
+upgrade path. An application whose SDK still contains the public connector can
+also use Attached mode; the refused data plane makes HTTP operations unavailable
+rather than returning a schema-guard conflict. Relay fails Direct mutations
+closed with HTTP 409 Conflict only when an initialized client's schema is newer
+than 142 or its version cannot be confirmed; reads remain available.
+
+Java follows a separate path. Direct mode does not claim Java, and `1.2.0` at
+schema 114 remains the Attached ceiling.
 
 ## Latest upstream releases
 
 The table below records the current upstream release for each SDK as of
 2026-12-15, the system database schema it targets, and the public source
-commit. Relay does not claim these newer versions as tested; the Attached
-ceiling and Direct window remain unchanged.
+commit. The Attached ceiling is unchanged. Direct mode uses generation 142 for
+Go, Python, and TypeScript; Java is not a Direct target.
 
 | SDK | Latest release | Release date | System schema | Public commit |
 |---|---|---|---|---|
@@ -99,23 +113,30 @@ The system database schema has advanced through the following generations:
 Java follows a separate path: `1.2.0` at schema 114, `1.3.0` at schema 125,
 and `1.4.0` at schema 130.
 
-### Why newer schemas are not yet claimed
+### Why other generations are not separately supported
 
-Relay's Direct mode is tested against schema 123 and 125 only. Schemas 130,
-131, 132, 136, and 142 are not yet covered by Relay's test cells. The Go
-client's migration check tolerates newer schemas, but Relay does not promise
-compatibility with them. Raising the Direct window requires new schema
-fixtures, conformance cells, and a separate ADR.
+Relay tests the current generation as its primary engine. Today the live
+cross-language fixtures run at 142, and unit schema-guard tests use synthetic
+versions below, at, and above the boundary plus an unknown version.
+Migration-path fixtures at 123, 125, and 130 are planned, not present
+evidence: they would check that a database at one of those generations is
+refused with the actionable diagnostic or upgraded with the SDK's system schema
+migration command to 142 and then served. Schema 123 through 125 also remain served by the previous Relay
+release line during the transition. Intermediate Python and TypeScript
+generations between 130 and 142 are waypoints on the same upgrade path.
 
-For schemas newer than 125 (126 and above), Relay fails Direct mutations
-closed with HTTP 409 Conflict on HTTP routes, including retention PATCH and
-latest-version updates. A refused update does not persist control-plane
-settings. The error message states the observed schema version and the
-operation that was refused. Reads remain available on any schema the client
-accepts. Liveness recovery also fails closed for unsupported schemas and does
-not fall back to executor recovery. Newer schema generations are unverified:
-Relay does not claim compatibility with them, and the guard prevents mutating
-an application database whose semantics Relay has not tested.
+For schemas newer than 142, Relay fails Direct mutations closed with HTTP 409
+Conflict on HTTP routes, including retention PATCH and latest-version updates.
+A refused update does not persist control-plane settings. The error message
+states the observed schema version and the operation that was refused. Reads
+remain available on any schema the client accepts. Liveness recovery also fails
+closed for unsupported schemas and does not fall back to executor recovery.
+Relay does not claim compatibility with a generation it has not tested, and
+the guard prevents mutating an application database whose semantics Relay has
+not tested.
+
+A generation joins the primary set by moving the engine and adding fixtures,
+not by widening a tolerance window. Java Direct would need its own decision.
 
 ## Why the Attached ceiling exists
 
@@ -154,12 +175,14 @@ The split removed the transport, not the durable state or the external client.
 Every one of those releases still ships an MIT external client, `dbos.Client`
 in Go and `DBOSClient` in Python and TypeScript, with workflow queries, enqueue,
 send, cancel, resume, fork, rewind, queues, schedules, and application
-versions. Both post-split cohorts are on known schema generations: 123 and 125.
-The Go SDK `v1.7.0` requires schema 123 and tolerates newer, supports
-PostgreSQL, and provides the MIT `dbos/internals` seam that exposes
+versions. The current generation is schema 142, and the client verifies that
+schema with migrations skipped instead of changing it. The Go SDK provides the
+MIT `dbos/internals` seam that exposes
 `SystemDatabase.ReenqueueForRecovery`. The SDK core runs the database-backed
 scheduler in a launched application; the external client creates and manages
-the schedule rows.
+the schedule rows. Applications still at schema 123 through 125 share the same
+database contract, and the previous Relay release line remains their path
+during the transition.
 
 Direct mode uses that client against the application's own database. It does
 not need the connector, an enterprise package, or a vendor key. The
@@ -264,10 +287,13 @@ and live PostgreSQL tests. The multi-SDK matrix extension follows.
   disappeared from the current ref compared with the recorded baseline. It
   needs network access, so it is not part of `make check`; run it on a schedule
   or before a release.
-* The Direct mode tests run the real client against schema 123 and exercise
+* The Direct mode tests run the real client against schema 142 and exercise
   read, control, schedule, and recovery without a connector. The cross-language
-  suite runs Python `3.4.0` and TypeScript `5.4.0` at schema 125 against
-  PostgreSQL, and Python against SQLite without a server.
+  suite runs Python `3.8.0` and TypeScript `v5.8` at schema 142 against
+  PostgreSQL, and Python against SQLite without a server. Unit schema-guard
+  tests use synthetic versions below, at, and above the boundary plus an
+  unknown version. Migration-path fixtures at 123, 125, and 130 are planned;
+  they are not part of the current evidence.
 
 ## Renewing a boundary
 
@@ -294,6 +320,10 @@ For Direct mode:
 1. Re-verify the schema version and client requirement of the current Go,
    Python, and TypeScript releases, and confirm that the external client is
    still MIT.
-2. Add a schema fixture and a conformance cell for the new generation.
-3. Update the window in this page and the constants in the Direct mode test.
-4. Remove the oldest generation only when no supported example depends on it.
+2. Move the engine pin to the current release, run the canary against the real
+   client, and update the fixture set for the new generation.
+3. Update the generation in this page and the constants in the Direct mode
+   test.
+4. Keep the legacy line for at least six months after the new generation
+   ships, publish its sunset date in the release notes, and retire it only when
+   its transition window closes.

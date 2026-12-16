@@ -25,8 +25,10 @@ Python, TypeScript, Go, and Java.
 
 The data-plane rows are exercised by the Direct mode suite in
 `internal/dataplane`. The Attached matrix keeps its sample applications on
-pre-split SDKs and skips those rows by default. The multi-SDK matrix extension
-adds cross-language Direct cells.
+pre-split SDKs: Cell 3 still runs its Relay HTTP API reads for Attached apps,
+while its Go SDK payload-parity reference read is skipped below the Direct
+schema floor. Cells 4, 6, and 7 are skipped by default. The multi-SDK matrix
+extension adds cross-language Direct cells.
 
 ## Cell definitions and test requirements
 
@@ -46,6 +48,10 @@ directly in this test suite.
 Relay reads workflow status, step lists, and outputs directly from the application system
 database using the SDK client data plane. Complex outputs (Python pickle/JSON, TypeScript JSON,
 Go JSON/gob) pass through Relay without mutation, preserving payload bytes verbatim.
+In the Attached matrix, the Relay HTTP API reads (workflow, steps, list) run for Attached
+applications. The Go SDK payload-parity reference read requires the current Direct schema
+floor (142). For pre-split Attached example applications below 142, that reference read is
+skipped with a logged and reported note; it is not faked as passed.
 
 ### 4. Field parity between socket and database
 The same completed workflow is retrieved twice: once over the WebSocket protocol from a live
@@ -70,12 +76,18 @@ steps, and records the outcome.
 
 ## Data-plane cells in the Attached matrix
 
-Cells 4, 6, and 7 are skipped in the Attached matrix by default. Its sample
-applications stay on pre-split SDKs, and the current Direct client requires
-schema 123. Direct mode coverage runs in `internal/dataplane` against a
-hermetic SQLite database and live PostgreSQL. The multi-SDK matrix extension
-adds schema 123 and 125 cells across languages. Skipped cells are reported by
-name in the execution summary; a skipped cell is not a passing cell.
+Cells 4, 6, and 7 are skipped in the Attached matrix by default. Cell 3 runs
+the Relay HTTP API reads (workflow, steps, list) for Attached apps, but its Go
+SDK payload-parity reference read requires the current Direct schema floor
+(142); for pre-split Attached example apps below 142 it is skipped with a
+logged and reported note, not counted as passed. The Attached matrix's sample
+applications stay on pre-split SDKs. Direct mode coverage runs in
+`internal/dataplane` against a hermetic SQLite database and live PostgreSQL. The
+live cross-language fixtures run at schema 142 (Python `3.8.0` and TypeScript
+`5.8`), and unit schema-guard tests use synthetic versions below, at, and above
+the boundary plus an unknown version. Migration-path fixtures at 123, 125, and
+130 are planned, not present evidence. Skipped cells are reported by name in
+the execution summary; a skipped cell is not a passing cell.
 
 ## SDK version ceiling
 
@@ -83,21 +95,22 @@ The sample applications in `examples/` are pinned inside the supported SDK range
 
 ### Payload parity at the ceiling
 
-Direct mode uses Go SDK v1.7.0, which reads the out-of-line
+Direct mode uses Go SDK v1.11.0, which reads the out-of-line
 `workflow_input` and `workflow_output` tables introduced in v1.4.0 (migration
 109). The payload blind spot recorded in
 [ADR 0013](../adr/0013-out-of-line-workflow-payloads.md) applied to the
 retired v1.3.0 fallback and does not apply to Direct mode. The Attached matrix
-skips the data-plane parity cell; the live PostgreSQL data-plane test asserts
-payload parity against the real client, and the hermetic SQLite test covers
-workflow and step reads.
+skips only the Go SDK payload-parity reference read when the example app is
+below the Direct schema floor; its Relay HTTP API reads still run. The live
+PostgreSQL data-plane test asserts payload parity against the real client, and
+the hermetic SQLite test covers workflow and step reads.
 
 ### Direct mode cross-language suite
 
-`tests/direct` runs the official Python `3.4.0` and TypeScript `5.4.0` SDKs
-against a PostgreSQL system database, then reads the result through Relay's
-Direct client. It asserts status, output, steps, recovery, and cancel. The
-Python fixture also runs against SQLite, which needs no server. The fixtures use
-the portable JSON serializer so the Go client can decode cross-language
-payloads. Native Python pickle and TypeScript superjson payloads are outside
-this suite and outside the cross-language payload guarantee.
+`tests/direct` runs the official Python `3.8.0` and TypeScript `5.8` SDKs
+against a PostgreSQL system database at schema 142, then reads the result
+through Relay's Direct client. It asserts status, output, steps, recovery, and
+cancel. The Python fixture also runs against SQLite, which needs no server. The
+fixtures use the portable JSON serializer so the Go client can decode
+cross-language payloads. Native Python pickle and TypeScript superjson payloads
+are outside this suite and outside the cross-language payload guarantee.

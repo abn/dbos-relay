@@ -22,13 +22,22 @@ manifest.
 
 ## Requirements
 
-- A supported system database schema. Direct mode v1 covers schema 123 through
-  125, which includes the first post-split releases (Go `v1.7.0`, Python
-  `3.3.0`, TypeScript `5.3.0`) and the current releases (Go `v1.8.0`, Python
-  `3.4.0`, TypeScript `5.4.0`). A schema below 123 is refused; use Attached
-  mode instead. Schemas newer than 125 (126 and above) are tolerated for reads
-  but Direct mutations fail closed with HTTP 409 Conflict until the schema
-  window is expanded.
+- A supported system database schema. This release's Direct engine requires
+  the current generation, schema 142 (Go `v1.11.0`, Python `3.8.0`, TypeScript
+  `v5.8`). A schema below 142 is refused at client initialization with a
+  diagnostic naming the detected and required versions; the data plane is then
+  unavailable, so HTTP operations return the unavailable path (typically 503
+  Service Unavailable), not a schema-guard conflict. Applications at schema 123
+  through 125 stay on the previous Relay release line during a bounded
+  transition while they upgrade their application schema with their DBOS SDK's
+  system schema migration command.
+  That line remains the legacy path for at least six months after this release
+  ships; the exact sunset date is in the release notes, and it receives fixes,
+  not features. Schema 130 and intermediate generations are migration targets
+  on the same upgrade path. Schemas newer than 142 are tolerated for reads, but
+  Direct mutations fail closed with HTTP 409 Conflict until Relay supports that
+  generation. See [Operations and migrations](operations.md) for the upgrade
+  steps.
 - A supported application system database. PostgreSQL and SQLite are supported
   and tested. SQLite-compatible engines such as Turso use the client's SQLite
   driver and are compatible but not covered by Relay's tests; verify the target
@@ -250,21 +259,24 @@ Direct mode needs database credentials. Treat them as operator secrets:
 - keep `RELAY_INTERNAL_SECRET` set and protect the probe endpoint.
 
 Relay does not run migrations, DDL, or arbitrary queries against the
-application database. The SDK client verifies the schema at startup and Relay
-captures the version from the client's diagnostic log. A read-only connection
-fails closed; Relay does not retry a mutation over an executor socket to bypass
-it. A schema newer than the tested window (123–125) also fails closed for
-mutations: the client tolerates the schema for reads, but Relay rejects cancel,
-resume, fork, rewind, delete, schedule changes, enqueue, send, latest-version
-changes, and retention with HTTP 409 Conflict. The retention and latest-version
-handlers propagate the refusal and do not persist control-plane settings.
-Liveness recovery also fails closed for unsupported schemas and does not fall
-back to executor recovery. The probe endpoint is accepted only for applications
+application database, and it adds no Relay-owned tables, columns, indexes,
+triggers, functions, or configuration to it. Removing Relay leaves the DBOS
+application database valid and compatible with Conductor. The SDK client
+verifies the schema at startup with migrations skipped, and Relay captures the
+version from the client's diagnostic log. A read-only connection fails closed;
+Relay does not retry a mutation over an executor socket to bypass it. A schema
+newer than the supported generation (142) also fails closed for mutations: the
+client tolerates the schema for reads, but Relay rejects cancel, resume, fork,
+rewind, delete, schedule changes, enqueue, send, latest-version changes, and
+retention with HTTP 409 Conflict. The retention and latest-version handlers
+propagate the refusal and do not persist control-plane settings. Liveness
+recovery also fails closed for unsupported schemas and does not fall back to
+executor recovery. The probe endpoint is accepted only for applications
 configured with `integration: direct`.
 
 The schema version is captured when the SDK client connects. If the application
-system database is migrated to a newer schema, Relay must be restarted to
-re-capture the version; the running process cannot detect the change.
+system database is upgraded, Relay must be restarted to re-capture the version;
+the running process cannot detect the change.
 
 ## When to use Attached mode instead
 
