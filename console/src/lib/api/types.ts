@@ -7,6 +7,7 @@ export type WorkflowStatus =
   | "CANCELLED"
   | "ENQUEUED"
   | "DELAYED"
+  | "SUSPENDED"
   | "MAX_RECOVERY_ATTEMPTS_EXCEEDED";
 
 export type ExecutorStatus = "HEALTHY" | "DISCONNECTED" | "DEAD";
@@ -70,6 +71,8 @@ export interface Workflow {
   attributes?: string | null;
   scheduleName?: string | null;
   applicationName?: string | null;
+  objectName?: string | null;
+  objectId?: string | null;
 }
 
 export interface Step {
@@ -128,6 +131,10 @@ export interface Schedule {
   lastFiredAt?: string | null;
   automaticBackfill: boolean;
   applicationName?: string | null;
+  queueName?: string | null;
+  queuePartitionKey?: string | null;
+  objectName?: string | null;
+  objectId?: string | null;
 }
 
 export interface AlertingRule {

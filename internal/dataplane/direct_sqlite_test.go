@@ -190,3 +190,134 @@ func TestDirectSQLiteOperations(t *testing.T) {
 		t.Fatalf("expected the durable step to run once, got %d", got)
 	}
 }
+
+// TestDirectSQLiteResumeQueuePartitionKey exercises the real MIT Go client
+// against an embedded SQLite system database. It proves that a resume request
+// carrying a queue partition key is accepted, lands on the workflow row, and
+// surfaces through a read, and that a resume without one preserves the row's
+// existing queue and partition.
+func TestDirectSQLiteResumeQueuePartitionKey(t *testing.T) {
+	dbPath := t.TempDir() + "/sys.db"
+	dbURL := "sqlite:" + dbPath
+	appName := "direct-resume"
+	appVersion := "v1"
+	executorID := "exec-resume"
+
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	closeRelease := func() { releaseOnce.Do(func() { close(release) }) }
+	started := make(chan struct{})
+	var startedOnce sync.Once
+
+	blockingWorkflow := func(ctx dbos.Context, input string) (string, error) {
+		startedOnce.Do(func() { close(started) })
+		select {
+		case <-release:
+			return "done", nil
+		case <-ctx.Done():
+			return "", ctx.Err()
+		}
+	}
+
+	appCtx, err := dbos.NewContext(context.Background(), dbos.Config{
+		AppName:            appName,
+		DatabaseURL:        dbURL,
+		ApplicationVersion: appVersion,
+		ExecutorID:         executorID,
+	})
+	if err != nil {
+		t.Fatalf("NewContext: %v", err)
+	}
+	dbos.RegisterWorkflow(appCtx, blockingWorkflow)
+	if err := dbos.Launch(appCtx); err != nil {
+		t.Fatalf("Launch: %v", err)
+	}
+	defer func() {
+		closeRelease()
+		_ = dbos.Shutdown(appCtx, 5*time.Second)
+	}()
+
+	handle, err := dbos.RunWorkflow(appCtx, blockingWorkflow, "input")
+	if err != nil {
+		t.Fatalf("RunWorkflow: %v", err)
+	}
+	select {
+	case <-started:
+	case <-time.After(10 * time.Second):
+		t.Fatal("workflow did not start")
+	}
+
+	client, err := dataplane.NewSDKClient(dataplane.AppConfig{
+		ApplicationName:  appName,
+		DatabaseURL:      dbURL,
+		Mode:             dataplane.ModeReadWrite,
+		Integration:      dataplane.IntegrationDirect,
+		MaxConnections:   2,
+		StatementTimeout: 10 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("NewSDKClient: %v", err)
+	}
+	defer func() { _ = client.Close() }()
+
+	workflowID := handle.GetWorkflowID()
+	ctx := context.Background()
+	cancel := func() {
+		t.Helper()
+		if _, err := client.Dispatch(ctx, &protocol.CancelWorkflowRequest{
+			Envelope:   protocol.Envelope{Type: protocol.MessageTypeCancel, RequestID: "cancel"},
+			WorkflowID: workflowID,
+		}); err != nil {
+			t.Fatalf("CancelWorkflow: %v", err)
+		}
+	}
+	// listPartition reads the workflow back and returns its queue fields.
+	listPartition := func() (queueName, partitionKey *string) {
+		t.Helper()
+		respMsg, err := client.Dispatch(ctx, &protocol.ListWorkflowsRequest{
+			Envelope: protocol.Envelope{Type: protocol.MessageTypeListWorkflows, RequestID: "list"},
+			Body:     protocol.ListWorkflowsRequestBody{WorkflowUUIDs: []string{workflowID}},
+		})
+		if err != nil {
+			t.Fatalf("ListWorkflows: %v", err)
+		}
+		list, ok := respMsg.(*protocol.ListWorkflowsResponse)
+		if !ok || len(list.Output) != 1 {
+			t.Fatalf("unexpected list response: %#v", respMsg)
+		}
+		return list.Output[0].QueueName, list.Output[0].QueuePartitionKey
+	}
+
+	cancel()
+	partition := "tenant-a"
+	if _, err := client.Dispatch(ctx, &protocol.ResumeWorkflowRequest{
+		Envelope:          protocol.Envelope{Type: protocol.MessageTypeResume, RequestID: "resume"},
+		WorkflowID:        workflowID,
+		QueuePartitionKey: &partition,
+	}); err != nil {
+		t.Fatalf("ResumeWorkflow with partition key: %v", err)
+	}
+	queueName, gotPartition := listPartition()
+	if gotPartition == nil || *gotPartition != partition {
+		t.Fatalf("expected queue partition %q after resume, got %v", partition, gotPartition)
+	}
+	if queueName == nil || *queueName == "" {
+		t.Fatalf("expected a queue name after resume, got %v", queueName)
+	}
+	savedQueue := *queueName
+
+	cancel()
+	if _, err := client.Dispatch(ctx, &protocol.ResumeWorkflowRequest{
+		Envelope:   protocol.Envelope{Type: protocol.MessageTypeResume, RequestID: "resume-default"},
+		WorkflowID: workflowID,
+	}); err != nil {
+		t.Fatalf("ResumeWorkflow without partition key: %v", err)
+	}
+	queueName, gotPartition = listPartition()
+	if gotPartition == nil || *gotPartition != partition {
+		t.Fatalf("expected the existing partition %q to be preserved, got %v", partition, gotPartition)
+	}
+	if queueName == nil || *queueName != savedQueue {
+		t.Fatalf("expected the existing queue %q to be preserved, got %v", savedQueue, queueName)
+	}
+}

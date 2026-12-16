@@ -581,6 +581,13 @@ func (c *SDKClient) Dispatch(ctx context.Context, msg protocol.Message) (protoco
 		if req.QueueName != nil {
 			opts = append(opts, dbos.WithResumeQueue(*req.QueueName))
 		}
+		// WithResumeQueuePartitionKey provenance: public Go client
+		// dbos/workflow.go, tag v1.11.0, commit
+		// a3d4f8cbcf057b0bc3171aa51539725c8bdc0583, confirmed 2026-12-16.
+		// Leaving it unset keeps each workflow's own queue and partition key.
+		if req.QueuePartitionKey != nil {
+			opts = append(opts, dbos.WithResumeQueuePartitionKey(*req.QueuePartitionKey))
+		}
 		if len(req.WorkflowIDs) > 0 {
 			if _, err := cli.ResumeWorkflows(cli, req.WorkflowIDs, opts...); err != nil {
 				return nil, fmt.Errorf("failed to resume workflows: %w", err)
@@ -1563,6 +1570,14 @@ func mapWorkflowStatus(s dbos.WorkflowStatus) protocol.ListWorkflowsResponseBody
 	if s.ApplicationName != "" {
 		body.ApplicationName = &s.ApplicationName
 	}
+	// ObjectName and ObjectID provenance: Go SDK
+	// dbos-transact-golang/dbos/internal/models/workflow_status.go (v1.11.0).
+	if s.ObjectName != "" {
+		body.ObjectName = &s.ObjectName
+	}
+	if s.ObjectID != "" {
+		body.ObjectID = &s.ObjectID
+	}
 	if s.Input != nil {
 		if str, ok := listingValueJSON(s.Input); ok {
 			body.Input = &str
@@ -1600,6 +1615,17 @@ func mapSchedule(s dbos.WorkflowSchedule, loadContext bool) protocol.ScheduleOut
 	}
 	if s.ApplicationName != "" {
 		out.ApplicationName = &s.ApplicationName
+	}
+	// ObjectName, ObjectID and QueuePartitionKey provenance: Go SDK
+	// dbos-transact-golang/dbos/internal/models/schedule.go (v1.11.0).
+	if s.ObjectName != "" {
+		out.ObjectName = &s.ObjectName
+	}
+	if s.ObjectID != "" {
+		out.ObjectID = &s.ObjectID
+	}
+	if s.QueuePartitionKey != "" {
+		out.QueuePartitionKey = &s.QueuePartitionKey
 	}
 	if s.LastFiredAt != nil {
 		str := s.LastFiredAt.UTC().Format(time.RFC3339Nano)

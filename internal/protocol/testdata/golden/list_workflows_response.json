@@ -4,7 +4,9 @@
   "output": [
     {
       "WorkflowUUID": "wf-123",
-      "Status": "SUCCESS"
+      "Status": "SUSPENDED",
+      "ObjectName": "OrderObject",
+      "ObjectID": "order-7"
     }
   ]
 }

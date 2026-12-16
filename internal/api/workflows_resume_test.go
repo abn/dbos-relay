@@ -226,3 +226,87 @@ func TestResumeWorkflow_LatestVersionGuard(t *testing.T) {
 		}
 	})
 }
+
+// Resume forwards the optional queue and queue partition key from the REST body
+// to the executor protocol request, for both the single and bulk endpoints.
+func TestResumeWorkflow_QueuePartitionKeyForwarded(t *testing.T) {
+	queue := "recovery-queue"
+	partition := "tenant-a"
+
+	t.Run("single", func(t *testing.T) {
+		var audited []string
+		var captured *protocol.ResumeWorkflowRequest
+		r := &mockWorkflowRouter{
+			dispatchFunc: func(_ context.Context, _, _ string, msg protocol.Message) (protocol.Message, error) {
+				captured, _ = msg.(*protocol.ResumeWorkflowRequest)
+				return &protocol.ResumeWorkflowResponse{
+					Envelope: protocol.Envelope{Type: protocol.MessageTypeResume, RequestID: msg.GetRequestID()},
+					Success:  true,
+				}, nil
+			},
+		}
+		srv := api.NewServer(r, resumeTestStore(t, `{}`, []storegen.Executor{connectedExec("v1")}, &audited), nil)
+
+		resp, err := srv.ResumeWorkflow(context.Background(), gen.ResumeWorkflowRequestObject{
+			OrgName: "acme", AppName: "shop", WorkflowId: "wf-1",
+			Body: &gen.ResumeWorkflowJSONRequestBody{QueueName: &queue, QueuePartitionKey: &partition},
+		})
+		if err != nil {
+			t.Fatalf("ResumeWorkflow error: %v", err)
+		}
+		if _, ok := resp.(gen.ResumeWorkflow204Response); !ok {
+			t.Fatalf("expected 204, got %+v", resp)
+		}
+		if captured == nil {
+			t.Fatal("expected a dispatched resume request")
+		}
+		if captured.QueueName == nil || *captured.QueueName != queue {
+			t.Errorf("expected queue %q, got %v", queue, captured.QueueName)
+		}
+		if captured.QueuePartitionKey == nil || *captured.QueuePartitionKey != partition {
+			t.Errorf("expected queue partition %q, got %v", partition, captured.QueuePartitionKey)
+		}
+	})
+
+	t.Run("bulk", func(t *testing.T) {
+		var audited []string
+		var captured *protocol.ResumeWorkflowRequest
+		r := &mockWorkflowRouter{
+			dispatchFunc: func(_ context.Context, _, _ string, msg protocol.Message) (protocol.Message, error) {
+				captured, _ = msg.(*protocol.ResumeWorkflowRequest)
+				return &protocol.ResumeWorkflowResponse{
+					Envelope: protocol.Envelope{Type: protocol.MessageTypeResume, RequestID: msg.GetRequestID()},
+					Success:  true,
+				}, nil
+			},
+		}
+		srv := api.NewServer(r, resumeTestStore(t, `{}`, []storegen.Executor{connectedExec("v1")}, &audited), nil)
+
+		resp, err := srv.BulkResumeWorkflows(context.Background(), gen.BulkResumeWorkflowsRequestObject{
+			OrgName: "acme", AppName: "shop",
+			Body: &gen.BulkResumeWorkflowsJSONRequestBody{
+				WorkflowIds:       []string{"wf-1", "wf-2"},
+				QueueName:         &queue,
+				QueuePartitionKey: &partition,
+			},
+		})
+		if err != nil {
+			t.Fatalf("BulkResumeWorkflows error: %v", err)
+		}
+		if _, ok := resp.(gen.BulkResumeWorkflows204Response); !ok {
+			t.Fatalf("expected 204, got %+v", resp)
+		}
+		if captured == nil {
+			t.Fatal("expected a dispatched resume request")
+		}
+		if len(captured.WorkflowIDs) != 2 {
+			t.Errorf("expected two workflow IDs, got %v", captured.WorkflowIDs)
+		}
+		if captured.QueueName == nil || *captured.QueueName != queue {
+			t.Errorf("expected queue %q, got %v", queue, captured.QueueName)
+		}
+		if captured.QueuePartitionKey == nil || *captured.QueuePartitionKey != partition {
+			t.Errorf("expected queue partition %q, got %v", partition, captured.QueuePartitionKey)
+		}
+	})
+}

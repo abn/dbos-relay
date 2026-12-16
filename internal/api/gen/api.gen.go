@@ -414,9 +414,10 @@ type BulkResumeInputBody struct {
 	// Schema A URL to the JSON Schema for this object.
 	//
 	// Example: //schemas/BulkResumeInputBody.json
-	Schema      *string  `json:"$schema,omitempty"`
-	QueueName   *string  `json:"queueName,omitempty"`
-	WorkflowIds []string `json:"workflowIds"`
+	Schema            *string  `json:"$schema,omitempty"`
+	QueueName         *string  `json:"queueName,omitempty"`
+	QueuePartitionKey *string  `json:"queuePartitionKey,omitempty"`
+	WorkflowIds       []string `json:"workflowIds"`
 }
 
 // CancelWorkflowInputBody defines model for CancelWorkflowInputBody.
@@ -836,8 +837,9 @@ type ResumeWorkflowInputBody struct {
 	// Schema A URL to the JSON Schema for this object.
 	//
 	// Example: //schemas/ResumeWorkflowInputBody.json
-	Schema    *string `json:"$schema,omitempty"`
-	QueueName *string `json:"queueName,omitempty"`
+	Schema            *string `json:"$schema,omitempty"`
+	QueueName         *string `json:"queueName,omitempty"`
+	QueuePartitionKey *string `json:"queuePartitionKey,omitempty"`
 }
 
 // RewindWorkflowInputBody defines model for RewindWorkflowInputBody.
@@ -886,6 +888,10 @@ type Schedule struct {
 	CronExpression    string     `json:"cronExpression"`
 	CronTimezone      *string    `json:"cronTimezone"`
 	LastFiredAt       *time.Time `json:"lastFiredAt"`
+	ObjectId          *string    `json:"objectId,omitempty"`
+	ObjectName        *string    `json:"objectName,omitempty"`
+	QueueName         *string    `json:"queueName,omitempty"`
+	QueuePartitionKey *string    `json:"queuePartitionKey,omitempty"`
 	ScheduleId        string     `json:"scheduleId"`
 	ScheduleName      string     `json:"scheduleName"`
 
@@ -1028,6 +1034,8 @@ type Workflow struct {
 	ExecutorId        *string    `json:"executorId"`
 	ForkedFrom        *string    `json:"forkedFrom"`
 	Input             *string    `json:"input"`
+	ObjectId          *string    `json:"objectId,omitempty"`
+	ObjectName        *string    `json:"objectName,omitempty"`
 	Output            *string    `json:"output"`
 	ParentWorkflowId  *string    `json:"parentWorkflowId"`
 	Priority          int32      `json:"priority"`
@@ -1036,7 +1044,7 @@ type Workflow struct {
 	Roles             *string    `json:"roles"`
 	ScheduleName      *string    `json:"scheduleName"`
 
-	// Status Workflow status as reported by DBOS Transact. Known values: ENQUEUED, DELAYED, PENDING, SUCCESS, ERROR, MAX_RECOVERY_ATTEMPTS_EXCEEDED, CANCELLED. Not an enforced enum; newer SDK versions may report additional values.
+	// Status Workflow status as reported by DBOS Transact. Known values: ENQUEUED, DELAYED, PENDING, SUSPENDED, SUCCESS, ERROR, MAX_RECOVERY_ATTEMPTS_EXCEEDED, CANCELLED. Not an enforced enum; newer SDK versions may report additional values.
 	Status         string    `json:"status"`
 	TimeoutMs      *int64    `json:"timeoutMs"`
 	UpdatedAt      time.Time `json:"updatedAt"`

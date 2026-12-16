@@ -270,6 +270,9 @@ func getAllGoldenFixtures() map[string]struct {
 					CronTimezone:      stringPtr("UTC"),
 					QueueName:         stringPtr("sched-queue"),
 					ApplicationName:   stringPtr("sample-app"),
+					ObjectName:        stringPtr("ReportObject"),
+					ObjectID:          stringPtr("report-42"),
+					QueuePartitionKey: stringPtr("tenant-a"),
 				},
 			},
 		},
@@ -509,7 +512,11 @@ func getAllGoldenFixtures() map[string]struct {
 						Schedule:          "0 0 * * *",
 						Status:            "ACTIVE",
 						AutomaticBackfill: false,
+						QueueName:         stringPtr("sched-queue"),
 						ApplicationName:   stringPtr("sample-app"),
+						ObjectName:        stringPtr("ReportObject"),
+						ObjectID:          stringPtr("report-42"),
+						QueuePartitionKey: stringPtr("tenant-a"),
 					},
 				},
 			},
@@ -553,7 +560,9 @@ func getAllGoldenFixtures() map[string]struct {
 				Output: []ListWorkflowsResponseBody{
 					{
 						WorkflowUUID: "wf-123",
-						Status:       stringPtr("SUCCESS"),
+						Status:       stringPtr("SUSPENDED"),
+						ObjectName:   stringPtr("OrderObject"),
+						ObjectID:     stringPtr("order-7"),
 					},
 				},
 			},
@@ -603,10 +612,11 @@ func getAllGoldenFixtures() map[string]struct {
 		"resume_workflow_request.json": {
 			isResponse: false,
 			expected: &ResumeWorkflowRequest{
-				Envelope:    Envelope{Type: MessageTypeResume, RequestID: "req-uuid"},
-				WorkflowID:  "wf-123",
-				WorkflowIDs: []string{"wf-123"},
-				QueueName:   stringPtr("recovery-queue"),
+				Envelope:          Envelope{Type: MessageTypeResume, RequestID: "req-uuid"},
+				WorkflowID:        "wf-123",
+				WorkflowIDs:       []string{"wf-123"},
+				QueueName:         stringPtr("recovery-queue"),
+				QueuePartitionKey: stringPtr("partition-1"),
 			},
 		},
 		"resume_workflow_response.json": {

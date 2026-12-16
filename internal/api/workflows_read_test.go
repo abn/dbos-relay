@@ -2,6 +2,7 @@ package api_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -9,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/abn/relay/api/spec"
 	"github.com/abn/relay/internal/api"
 	"github.com/abn/relay/internal/api/gen"
 	"github.com/abn/relay/internal/dataplane"
@@ -46,6 +48,8 @@ func TestListWorkflows(t *testing.T) {
 		wasForked := true
 		input := `{"order_id":123}`
 		output := `{"receipt":"rec-456"}`
+		objectName := "OrderObject"
+		objectID := "order-7"
 
 		var capturedMsg protocol.Message
 		r := &mockWorkflowRouter{
@@ -75,6 +79,8 @@ func TestListWorkflows(t *testing.T) {
 							WasForkedFrom:           &wasForked,
 							Input:                   &input,
 							Output:                  &output,
+							ObjectName:              &objectName,
+							ObjectID:                &objectID,
 						},
 					},
 				}, nil
@@ -165,6 +171,54 @@ func TestListWorkflows(t *testing.T) {
 		}
 		if wf.Deadline == nil || wf.Deadline.IsZero() {
 			t.Error("expected valid Deadline")
+		}
+		if wf.ObjectName == nil || *wf.ObjectName != objectName {
+			t.Errorf("expected ObjectName %s, got %v", objectName, wf.ObjectName)
+		}
+		if wf.ObjectId == nil || *wf.ObjectId != objectID {
+			t.Errorf("expected ObjectId %s, got %v", objectID, wf.ObjectId)
+		}
+	})
+
+	t.Run("forwards SUSPENDED status filter", func(t *testing.T) {
+		suspended := "SUSPENDED"
+		var captured protocol.Message
+		r := &mockWorkflowRouter{
+			dispatchFunc: func(_ context.Context, _, _ string, msg protocol.Message) (protocol.Message, error) {
+				captured = msg
+				return &protocol.ListWorkflowsResponse{
+					Envelope: protocol.Envelope{Type: protocol.MessageTypeListWorkflows, RequestID: msg.GetRequestID()},
+					Output: []protocol.ListWorkflowsResponseBody{
+						{WorkflowUUID: "wf-suspended", Status: &suspended},
+					},
+				}, nil
+			},
+		}
+
+		server := api.NewServer(r, nil, nil)
+		respObj, err := server.ListWorkflows(context.Background(), gen.ListWorkflowsRequestObject{
+			OrgName: "my-org",
+			AppName: "my-app",
+			Params:  gen.ListWorkflowsParams{Status: &suspended},
+		})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+
+		req, ok := captured.(*protocol.ListWorkflowsRequest)
+		if !ok {
+			t.Fatalf("expected *protocol.ListWorkflowsRequest, got %T", captured)
+		}
+		if len(req.Body.Status) != 1 || req.Body.Status[0] != suspended {
+			t.Errorf("expected status filter [SUSPENDED], got %v", req.Body.Status)
+		}
+
+		resp200, ok := respObj.(gen.ListWorkflows200JSONResponse)
+		if !ok || len(resp200) != 1 {
+			t.Fatalf("expected one workflow, got %T %+v", respObj, respObj)
+		}
+		if resp200[0].Status != suspended {
+			t.Errorf("expected SUSPENDED status in the model, got %s", resp200[0].Status)
 		}
 	})
 
@@ -1016,5 +1070,153 @@ func TestGetStepAggregates(t *testing.T) {
 	}
 	if agg.Group["function_name"] == nil || *agg.Group["function_name"] != "processStep" {
 		t.Errorf("expected group function_name processStep, got %v", agg.Group["function_name"])
+	}
+}
+
+// schemaProperties returns the properties of one component schema from a
+// decoded OpenAPI document.
+func schemaProperties(t *testing.T, doc map[string]any, schema string) map[string]any {
+	t.Helper()
+	props, ok := schemaEntry(t, doc, schema)["properties"].(map[string]any)
+	if !ok {
+		t.Fatalf("%s schema has no properties", schema)
+	}
+	return props
+}
+
+// schemaEntry returns one component schema from a decoded OpenAPI document.
+func schemaEntry(t *testing.T, doc map[string]any, schema string) map[string]any {
+	t.Helper()
+	components, ok := doc["components"].(map[string]any)
+	if !ok {
+		t.Fatal("spec has no components")
+	}
+	schemas, ok := components["schemas"].(map[string]any)
+	if !ok {
+		t.Fatal("spec has no component schemas")
+	}
+	entry, ok := schemas[schema].(map[string]any)
+	if !ok {
+		t.Fatalf("spec has no %s schema", schema)
+	}
+	return entry
+}
+
+// schemaRequired returns the required property names of one component schema.
+func schemaRequired(t *testing.T, doc map[string]any, schema string) map[string]bool {
+	t.Helper()
+	required := map[string]bool{}
+	list, _ := schemaEntry(t, doc, schema)["required"].([]any)
+	for _, name := range list {
+		str, ok := name.(string)
+		if !ok {
+			t.Fatalf("%s has a non-string required entry: %v", schema, name)
+		}
+		required[str] = true
+	}
+	return required
+}
+
+// TestOpenAPISchema142Coverage keeps both vendored specs consistent with the
+// fields Relay maps from the public v1.11 client: resume queue partition keys,
+// durable-object identity, schedule queue identity, and the SUSPENDED status.
+func TestOpenAPISchema142Coverage(t *testing.T) {
+	v31, err := spec.OpenAPISpec()
+	if err != nil {
+		t.Fatalf("read OpenAPI 3.1 spec: %v", err)
+	}
+	v30, err := spec.OpenAPI30Spec()
+	if err != nil {
+		t.Fatalf("read OpenAPI 3.0 spec: %v", err)
+	}
+	raw := map[string][]byte{"3.1": v31, "3.0": v30}
+
+	for name, data := range raw {
+		t.Run(name, func(t *testing.T) {
+			is30 := name == "3.0"
+			var doc map[string]any
+			if err := json.Unmarshal(data, &doc); err != nil {
+				t.Fatalf("decode spec: %v", err)
+			}
+
+			// A nullable optional string, expressed in each spec's own dialect.
+			assertNullableString := func(label string, prop map[string]any) {
+				t.Helper()
+				if is30 {
+					if prop["nullable"] != true || prop["type"] != "string" {
+						t.Errorf("%s should be a nullable string in 3.0, got %v", label, prop)
+					}
+					return
+				}
+				types, ok := prop["type"].([]any)
+				if !ok || len(types) != 2 || types[0] != "string" || types[1] != "null" {
+					t.Errorf("%s should be type [string, null] in 3.1, got %v", label, prop)
+				}
+				if _, ok := prop["nullable"]; ok {
+					t.Errorf("%s must not use nullable in 3.1", label)
+				}
+			}
+
+			for _, body := range []string{"ResumeWorkflowInputBody", "BulkResumeInputBody"} {
+				props := schemaProperties(t, doc, body)
+				required := schemaRequired(t, doc, body)
+				prop, ok := props["queuePartitionKey"].(map[string]any)
+				if !ok {
+					t.Errorf("%s is missing queuePartitionKey", body)
+					continue
+				}
+				if required["queuePartitionKey"] {
+					t.Errorf("%s.queuePartitionKey must be optional", body)
+				}
+				if prop["type"] != "string" {
+					t.Errorf("%s.queuePartitionKey should be a string, got %v", body, prop)
+				}
+				if _, ok := prop["nullable"]; ok {
+					t.Errorf("%s.queuePartitionKey must not be nullable", body)
+				}
+			}
+
+			wfProps := schemaProperties(t, doc, "Workflow")
+			wfRequired := schemaRequired(t, doc, "Workflow")
+			for _, field := range []string{"objectName", "objectId"} {
+				prop, ok := wfProps[field].(map[string]any)
+				if !ok {
+					t.Errorf("Workflow is missing %s", field)
+					continue
+				}
+				if wfRequired[field] {
+					t.Errorf("Workflow.%s must stay optional", field)
+				}
+				assertNullableString("Workflow."+field, prop)
+			}
+			status, ok := wfProps["status"].(map[string]any)
+			if !ok {
+				t.Fatal("Workflow.status is not a schema")
+			}
+			desc, _ := status["description"].(string)
+			if !strings.Contains(desc, "SUSPENDED") {
+				t.Errorf("Workflow.status description does not mention SUSPENDED: %q", desc)
+			}
+			if !strings.Contains(desc, "Not an enforced enum") {
+				t.Errorf("Workflow.status description no longer says it is not an enforced enum: %q", desc)
+			}
+
+			scheduleProps := schemaProperties(t, doc, "Schedule")
+			scheduleRequired := schemaRequired(t, doc, "Schedule")
+			for _, field := range []string{"queueName", "objectName", "objectId", "queuePartitionKey"} {
+				prop, ok := scheduleProps[field].(map[string]any)
+				if !ok {
+					t.Errorf("Schedule is missing %s", field)
+					continue
+				}
+				if scheduleRequired[field] {
+					t.Errorf("Schedule.%s must stay optional", field)
+				}
+				assertNullableString("Schedule."+field, prop)
+			}
+			if _, ok := scheduleProps["shardKey"]; ok {
+				t.Error("Schedule must not expose shardKey while sharding is fail-closed")
+			}
+		})
 	}
 }

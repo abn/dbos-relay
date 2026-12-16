@@ -138,6 +138,8 @@ func TestMapWorkflowStatus_FieldParity(t *testing.T) {
 		Attributes:         map[string]any{"tier": "gold"},
 		ScheduleName:       "hourly-sync",
 		ApplicationName:    "order-service",
+		ObjectName:         "OrderObject",
+		ObjectID:           "order-7",
 		Input:              rawInputBytes,
 		Output:             rawOutputBytes,
 		Error:              errors.New("simulated error"),
@@ -154,6 +156,12 @@ func TestMapWorkflowStatus_FieldParity(t *testing.T) {
 	}
 	if mapped.WasForkedFrom == nil || *mapped.WasForkedFrom != false {
 		t.Errorf("expected WasForkedFrom unconditionally set to false, got %v", mapped.WasForkedFrom)
+	}
+	if mapped.ObjectName == nil || *mapped.ObjectName != "OrderObject" {
+		t.Errorf("expected ObjectName OrderObject, got %v", mapped.ObjectName)
+	}
+	if mapped.ObjectID == nil || *mapped.ObjectID != "order-7" {
+		t.Errorf("expected ObjectID order-7, got %v", mapped.ObjectID)
 	}
 	if mapped.DequeuedAt == nil {
 		t.Error("expected DequeuedAt to be set when status is PENDING with non-zero StartedAt")
@@ -195,6 +203,57 @@ func TestMapWorkflowStatus_FieldParity(t *testing.T) {
 		if fieldVal.Kind() == reflect.Pointer && fieldVal.IsNil() {
 			t.Errorf("expected field %q to be populated, but was nil", fieldName)
 		}
+	}
+}
+
+// TestMapSchedule_FieldParity covers the WorkflowSchedule fields the public
+// v1.11 client exposes to Relay. ShardKey is deliberately absent: sharded
+// system databases stay fail-closed and are not part of the supported response.
+func TestMapSchedule_FieldParity(t *testing.T) {
+	lastFired := time.Now().UTC().Truncate(time.Second)
+	schedule := dbos.WorkflowSchedule{
+		ScheduleID:        "sched-1",
+		ScheduleName:      "nightly-report",
+		WorkflowName:      "report",
+		WorkflowClassName: "Reports",
+		Schedule:          "0 0 * * *",
+		Status:            dbos.ScheduleStatusActive,
+		Context:           json.RawMessage(`{"k":"v"}`),
+		LastFiredAt:       &lastFired,
+		AutomaticBackfill: true,
+		CronTimezone:      "UTC",
+		QueueName:         "reports-queue",
+		ApplicationName:   "orders",
+		ShardKey:          "shard-must-not-leak",
+		ObjectName:        "ReportObject",
+		ObjectID:          "report-42",
+		QueuePartitionKey: "tenant-a",
+	}
+
+	mapped := mapSchedule(schedule, true)
+
+	if mapped.QueueName == nil || *mapped.QueueName != "reports-queue" {
+		t.Errorf("expected QueueName reports-queue, got %v", mapped.QueueName)
+	}
+	if mapped.ObjectName == nil || *mapped.ObjectName != "ReportObject" {
+		t.Errorf("expected ObjectName ReportObject, got %v", mapped.ObjectName)
+	}
+	if mapped.ObjectID == nil || *mapped.ObjectID != "report-42" {
+		t.Errorf("expected ObjectID report-42, got %v", mapped.ObjectID)
+	}
+	if mapped.QueuePartitionKey == nil || *mapped.QueuePartitionKey != "tenant-a" {
+		t.Errorf("expected QueuePartitionKey tenant-a, got %v", mapped.QueuePartitionKey)
+	}
+	if mapped.LastFiredAt == nil || *mapped.LastFiredAt != lastFired.Format(time.RFC3339Nano) {
+		t.Errorf("expected LastFiredAt %s, got %v", lastFired.Format(time.RFC3339Nano), mapped.LastFiredAt)
+	}
+
+	// Context is only loaded on request.
+	if mapped.Context == nil {
+		t.Error("expected Context to be loaded")
+	}
+	if unloaded := mapSchedule(schedule, false); unloaded.Context != nil {
+		t.Errorf("expected Context to be omitted, got %v", unloaded.Context)
 	}
 }
 

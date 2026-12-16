@@ -371,6 +371,9 @@
       case "DELAYED":
         colorClass = "pill-purple";
         break;
+      case "SUSPENDED":
+        colorClass = "pill-suspended";
+        break;
     }
     return `<span class="status-pill ${colorClass}"><span class="dot"></span>${escapeHtml(s)}</span>`;
   }
@@ -813,6 +816,8 @@
       case "PENDING":
       case "ENQUEUED":
         return "var(--info)";
+      case "SUSPENDED":
+        return "var(--warning)";
       default:
         return "var(--faint)";
     }
@@ -2138,6 +2143,8 @@
               <option value="ERROR">ERROR</option>
               <option value="CANCELLED">CANCELLED</option>
               <option value="ENQUEUED">ENQUEUED</option>
+              <option value="DELAYED">DELAYED</option>
+              <option value="SUSPENDED">SUSPENDED</option>
             </select>
           </div>
           <div>
@@ -2273,7 +2280,7 @@
           children: childWorkflows
         };
         const parentInfo = this.parentWorkflowMap.get(this.selectedWorkflowId);
-        const statusDotClass = wf.status === "SUCCESS" ? "dot-success" : wf.status === "ERROR" ? "dot-error" : wf.status === "PENDING" || wf.status === "ENQUEUED" ? "dot-running" : "dot-pending";
+        const statusDotClass = wf.status === "SUCCESS" ? "dot-success" : wf.status === "ERROR" ? "dot-error" : wf.status === "PENDING" || wf.status === "ENQUEUED" ? "dot-running" : wf.status === "SUSPENDED" ? "dot-suspended" : "dot-pending";
         const parentStatusDotClass = parentInfo ? parentInfo.parentStatus === "SUCCESS" ? "dot-success" : parentInfo.parentStatus === "ERROR" ? "dot-error" : "dot-running" : "dot-pending";
         const breadcrumbsHtml = `
         <nav class="wf-breadcrumbs" aria-label="Workflow Navigation Breadcrumbs">
@@ -2310,7 +2317,7 @@
               ${wf.status === "PENDING" || wf.status === "ENQUEUED" ? `
                 <button class="btn btn-sm btn-danger" data-cancel-wf='${escapeHtml4(workflowId)}' data-target-app='${escapeHtml4(targetApp)}'>Cancel</button>
               ` : ""}
-              ${wf.status === "CANCELLED" ? `
+              ${wf.status === "CANCELLED" || wf.status === "SUSPENDED" ? `
                 <button class="btn btn-sm btn-primary" data-resume-wf='${escapeHtml4(workflowId)}' data-target-app='${escapeHtml4(targetApp)}'>Resume</button>
               ` : ""}
               ${wf.status === "ERROR" ? `
@@ -4206,7 +4213,7 @@
       const start = new Date(startStr).getTime();
       const statusUpper = String(status || "").toUpperCase();
       const isTerminal = statusUpper === "SUCCESS" || statusUpper === "ERROR" || statusUpper === "CANCELLED";
-      const isRunning = !isTerminal && !endStr;
+      const isRunning = !isTerminal && !endStr && statusUpper !== "SUSPENDED";
       const end = endStr ? new Date(endStr).getTime() : isTerminal ? start : Date.now();
       const diffMs = Math.max(0, end - start);
       let str = "";

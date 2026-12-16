@@ -173,8 +173,10 @@ func (s *Server) ResumeWorkflow(ctx context.Context, request gen.ResumeWorkflowR
 	}
 
 	var queueName *string
+	var queuePartitionKey *string
 	if request.Body != nil {
 		queueName = request.Body.QueueName
+		queuePartitionKey = request.Body.QueuePartitionKey
 	}
 
 	msg := &protocol.ResumeWorkflowRequest{
@@ -182,8 +184,9 @@ func (s *Server) ResumeWorkflow(ctx context.Context, request gen.ResumeWorkflowR
 			Type:      protocol.MessageTypeResume,
 			RequestID: uuid.NewString(),
 		},
-		WorkflowID: request.WorkflowId,
-		QueueName:  queueName,
+		WorkflowID:        request.WorkflowId,
+		QueueName:         queueName,
+		QueuePartitionKey: queuePartitionKey,
 	}
 
 	res, err := s.router.Dispatch(ctx, orgName, request.AppName, msg)
@@ -243,8 +246,9 @@ func (s *Server) BulkResumeWorkflows(ctx context.Context, request gen.BulkResume
 			Type:      protocol.MessageTypeResume,
 			RequestID: uuid.NewString(),
 		},
-		WorkflowIDs: request.Body.WorkflowIds,
-		QueueName:   request.Body.QueueName,
+		WorkflowIDs:       request.Body.WorkflowIds,
+		QueueName:         request.Body.QueueName,
+		QueuePartitionKey: request.Body.QueuePartitionKey,
 	}
 
 	res, err := s.router.Dispatch(ctx, orgName, request.AppName, msg)

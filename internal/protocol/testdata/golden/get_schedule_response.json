@@ -13,6 +13,9 @@
     "automatic_backfill": true,
     "cron_timezone": "UTC",
     "queue_name": "sched-queue",
-    "application_name": "sample-app"
+    "application_name": "sample-app",
+    "object_name": "ReportObject",
+    "object_id": "report-42",
+    "queue_partition_key": "tenant-a"
   }
 }

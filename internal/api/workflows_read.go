@@ -115,6 +115,8 @@ func mapWorkflow(b protocol.ListWorkflowsResponseBody) gen.Workflow {
 		ExecutorId:        b.ExecutorID,
 		ForkedFrom:        b.ForkedFrom,
 		Input:             b.Input,
+		ObjectId:          b.ObjectID,
+		ObjectName:        b.ObjectName,
 		Output:            b.Output,
 		ParentWorkflowId:  b.ParentWorkflowID,
 		Priority:          priority,

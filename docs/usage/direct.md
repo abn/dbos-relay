@@ -131,6 +131,24 @@ OpenAPI.
 | Metrics | Workflow and step counts grouped by name over the requested window |
 | Retention execution | Deletes terminal workflow history in batches and cancels work that outlived the global timeout |
 
+Resume accepts an optional `queueName` and `queuePartitionKey`.
+`queuePartitionKey` is a Relay extension to the wire message; the public Go
+`v1.11.0` client API behind it is `WithResumeQueuePartitionKey`
+(`dbos/workflow.go`), alongside `WithResumeQueue`. Direct mode passes both to
+the client. When a field is absent the workflow keeps its own queue and
+partition key: `queueName` alone overrides the queue, `queuePartitionKey`
+alone overrides the partition, and neither leaves both unchanged. An Attached
+executor that does not know `queue_partition_key` may reject or ignore it; a
+decoder that ignores unknown JSON members, as the current Go SDK's does,
+drops it, and whether `queue_name` is honored then depends on its decoder and
+contract.
+
+Workflow and schedule reads report durable-object identity (`objectName`,
+`objectId`) when the public client exposes it, and a schedule's `queueName`
+and `queuePartitionKey`. These REST properties are omitted when absent.
+`ShardKey` is never reported because sharding stays fail-closed. An older
+Attached executor may omit these fields.
+
 Metrics use `workflow_status` creation times for workflow counts and
 `operation_outputs` completion times for step counts, matching the public Python
 and TypeScript SDK implementations. They report counts, not live CPU, memory, or
