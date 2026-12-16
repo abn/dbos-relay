@@ -28,6 +28,9 @@ export function renderStatusPill(status) {
     case "DELAYED":
       colorClass = "pill-purple";
       break;
+    case "SUSPENDED":
+      colorClass = "pill-suspended";
+      break;
   }
 
   return `<span class="status-pill ${colorClass}"><span class="dot"></span>${escapeHtml(s)}</span>`;

@@ -86,8 +86,9 @@ Relay supports 33 distinct protocol message types, matching the upstream Go SDK 
    * Response: `success` (boolean).
 
 4. `resume`
-   * Request: `workflow_id` (string, optional), `workflow_ids` (array of strings, optional), `queue_name` (string, optional).
+   * Request: `workflow_id` (string, optional), `workflow_ids` (array of strings, optional), `queue_name` (string, optional), `queue_partition_key` (string, optional).
    * Response: `success` (boolean).
+   * `queue_partition_key` is a Relay extension to the upstream message, grounded in the public Go v1.11 client `WithResumeQueuePartitionKey` API (`dbos/workflow.go`). It does not add a message type. Older executors may reject or ignore it, and a decoder that ignores unknown JSON members, as the current Go SDK's does, drops the field; whether `queue_name` is then honored depends on that executor's decoder and contract.
 
 5. `delete`
    * Request: `workflow_id` (string, optional), `workflow_ids` (array of strings, optional), `delete_children` (boolean).

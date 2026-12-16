@@ -437,6 +437,9 @@ func TestListSchedules(t *testing.T) {
 							CronTimezone:      ptr("UTC"),
 							QueueName:         ptr("my-queue"),
 							ApplicationName:   ptr("my-app"),
+							ObjectName:        ptr("ReportObject"),
+							ObjectID:          ptr("report-42"),
+							QueuePartitionKey: ptr("tenant-a"),
 						},
 						{
 							ScheduleID:        "sched-id-2",
@@ -493,6 +496,18 @@ func TestListSchedules(t *testing.T) {
 		}
 		if !s1.AutomaticBackfill {
 			t.Error("expected automaticBackfill true")
+		}
+		if s1.QueueName == nil || *s1.QueueName != "my-queue" {
+			t.Errorf("expected queueName my-queue, got %v", s1.QueueName)
+		}
+		if s1.ObjectName == nil || *s1.ObjectName != "ReportObject" {
+			t.Errorf("expected objectName ReportObject, got %v", s1.ObjectName)
+		}
+		if s1.ObjectId == nil || *s1.ObjectId != "report-42" {
+			t.Errorf("expected objectId report-42, got %v", s1.ObjectId)
+		}
+		if s1.QueuePartitionKey == nil || *s1.QueuePartitionKey != "tenant-a" {
+			t.Errorf("expected queuePartitionKey tenant-a, got %v", s1.QueuePartitionKey)
 		}
 
 		s2 := jsonResp[1]
@@ -578,11 +593,15 @@ func TestGetSchedule(t *testing.T) {
 						RequestID: req.RequestID,
 					},
 					Output: &protocol.ScheduleOutput{
-						ScheduleID:   "sched-daily",
-						ScheduleName: "daily-report",
-						WorkflowName: "generateReport",
-						Schedule:     "@daily",
-						Status:       "ACTIVE",
+						ScheduleID:        "sched-daily",
+						ScheduleName:      "daily-report",
+						WorkflowName:      "generateReport",
+						Schedule:          "@daily",
+						Status:            "ACTIVE",
+						QueueName:         ptr("reports-queue"),
+						QueuePartitionKey: ptr("tenant-a"),
+						ObjectName:        ptr("ReportObject"),
+						ObjectID:          ptr("report-42"),
 					},
 				}, nil
 			},
@@ -604,6 +623,18 @@ func TestGetSchedule(t *testing.T) {
 		}
 		if jsonResp.ScheduleName != "daily-report" {
 			t.Errorf("expected scheduleName 'daily-report', got %s", jsonResp.ScheduleName)
+		}
+		if jsonResp.QueueName == nil || *jsonResp.QueueName != "reports-queue" {
+			t.Errorf("expected queueName reports-queue, got %v", jsonResp.QueueName)
+		}
+		if jsonResp.QueuePartitionKey == nil || *jsonResp.QueuePartitionKey != "tenant-a" {
+			t.Errorf("expected queuePartitionKey tenant-a, got %v", jsonResp.QueuePartitionKey)
+		}
+		if jsonResp.ObjectName == nil || *jsonResp.ObjectName != "ReportObject" {
+			t.Errorf("expected objectName ReportObject, got %v", jsonResp.ObjectName)
+		}
+		if jsonResp.ObjectId == nil || *jsonResp.ObjectId != "report-42" {
+			t.Errorf("expected objectId report-42, got %v", jsonResp.ObjectId)
 		}
 	})
 

@@ -854,10 +854,12 @@ table.data-table td .btn {
 .pill-error .dot { background: var(--error); }
 .pill-warning .dot { background: var(--warning); }
 .pill-neutral .dot { background: var(--faint); }
+.pill-suspended .dot { background: transparent; border: 1px solid var(--warning); }
 
 .pill-info { color: var(--info); }
 .pill-error { color: var(--error); }
 .pill-warning { color: var(--warning); }
+.pill-suspended { color: var(--warning); }
 
 .badge {
   display: inline-flex;
@@ -898,6 +900,7 @@ table.data-table td .btn {
 .status-dot.dot-error { background: var(--error); }
 .status-dot.dot-running { background: var(--info); }
 .status-dot.dot-pending { background: var(--faint); }
+.status-dot.dot-suspended { background: var(--warning); }
 
 /* Metrics band */
 

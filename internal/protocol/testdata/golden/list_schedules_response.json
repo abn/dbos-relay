@@ -13,8 +13,11 @@
       "last_fired_at": null,
       "automatic_backfill": false,
       "cron_timezone": null,
-      "queue_name": null,
-      "application_name": "sample-app"
+      "queue_name": "sched-queue",
+      "application_name": "sample-app",
+      "object_name": "ReportObject",
+      "object_id": "report-42",
+      "queue_partition_key": "tenant-a"
     }
   ]
 }

@@ -116,6 +116,13 @@ type ListWorkflowsResponseBody struct {
 	Attributes              *string `json:"Attributes,omitempty"`
 	ScheduleName            *string `json:"ScheduleName,omitempty"`
 	ApplicationName         *string `json:"ApplicationName,omitempty"`
+
+	// ObjectName and ObjectID provenance: Go SDK
+	// dbos-transact-golang/dbos/internal/models/workflow_status.go (v1.11.0). Relay
+	// protocol extension: the public client exposes durable-object identity on
+	// WorkflowStatus; an executor that predates it omits both fields.
+	ObjectName *string `json:"ObjectName,omitempty"`
+	ObjectID   *string `json:"ObjectID,omitempty"`
 }
 
 // ListWorkflowsResponse provenance: Go SDK dbos-transact-golang/dbos/conductor_protocol.go (commit fb3e33e0b4c3c709b9271eb935adce5eaf9386f5)
@@ -272,11 +279,18 @@ type ExistPendingWorkflowsResponse struct {
 }
 
 // ResumeWorkflowRequest provenance: Go SDK dbos-transact-golang/dbos/conductor_protocol.go (commit fb3e33e0b4c3c709b9271eb935adce5eaf9386f5)
+// QueuePartitionKey provenance: Relay protocol extension based on the public Go v1.11 client
+// WithResumeQueuePartitionKey API (dbos-transact-golang/dbos/workflow.go, commit
+// a3d4f8cbcf057b0bc3171aa51539725c8bdc0583, confirmed 2026-12-16). It is not an older
+// Conductor protocol field. An executor that does not know the extension keeps its own
+// queue and partition; a JSON decoder that ignores unknown members, as the Go SDK's does,
+// simply drops the field.
 type ResumeWorkflowRequest struct {
 	Envelope
-	WorkflowID  string   `json:"workflow_id"`
-	WorkflowIDs []string `json:"workflow_ids"`
-	QueueName   *string  `json:"queue_name,omitempty"`
+	WorkflowID        string   `json:"workflow_id"`
+	WorkflowIDs       []string `json:"workflow_ids"`
+	QueueName         *string  `json:"queue_name,omitempty"`
+	QueuePartitionKey *string  `json:"queue_partition_key,omitempty"`
 }
 
 // ResumeWorkflowResponse provenance: Go SDK dbos-transact-golang/dbos/conductor_protocol.go (commit fb3e33e0b4c3c709b9271eb935adce5eaf9386f5)
@@ -375,6 +389,10 @@ type AlertResponse struct {
 }
 
 // ScheduleOutput provenance: Go SDK dbos-transact-golang/dbos/conductor_protocol.go (commit fb3e33e0b4c3c709b9271eb935adce5eaf9386f5)
+// ObjectName, ObjectID and QueuePartitionKey provenance: Go SDK
+// dbos-transact-golang/dbos/internal/models/schedule.go (v1.11.0). Relay protocol
+// extension: the public client exposes them on WorkflowSchedule; an executor that
+// predates them omits the fields.
 type ScheduleOutput struct {
 	ScheduleID        string  `json:"schedule_id"`
 	ScheduleName      string  `json:"schedule_name"`
@@ -388,6 +406,9 @@ type ScheduleOutput struct {
 	CronTimezone      *string `json:"cron_timezone"`
 	QueueName         *string `json:"queue_name"`
 	ApplicationName   *string `json:"application_name"`
+	ObjectName        *string `json:"object_name,omitempty"`
+	ObjectID          *string `json:"object_id,omitempty"`
+	QueuePartitionKey *string `json:"queue_partition_key,omitempty"`
 }
 
 // ListSchedulesRequestBody provenance: Go SDK dbos-transact-golang/dbos/conductor_protocol.go (commit fb3e33e0b4c3c709b9271eb935adce5eaf9386f5)

@@ -333,6 +333,8 @@ function getWorkflowStatusColor(status) {
     case "PENDING":
     case "ENQUEUED":
       return "var(--info)";
+    case "SUSPENDED":
+      return "var(--warning)";
     default:
       return "var(--faint)";
   }
