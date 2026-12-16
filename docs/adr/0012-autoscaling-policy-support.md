@@ -80,3 +80,29 @@ ignored, matching the public Conductor autoscaling docs
 ([upstream autoscaling docs](https://docs.dbos.dev/production/autoscaling),
 confirmed 2026-12-15). The open divergence in [REST
 surface](../discovery/rest-surface.md) is resolved.
+
+## Addendum (2026-12-16)
+
+Conductor v0.22.0 (2026-11-13) made autoscaling suspension-aware: its
+release notes state that "autoscaling no longer keeps an old application
+version's executors running for its suspended workflows"
+([Conductor release notes](https://docs.dbos.dev/conductor/self-hosting/release-notes#v0220),
+confirmed 2026-12-16). With Go SDK v1.11
+(`https://github.com/dbos-inc/dbos-transact-golang` commit
+`a3d4f8cbcf057b0bc3171aa51539725c8bdc0583`, `dbos/workflow.go`),
+`WithFilterQueuesOnly()` returns `ENQUEUED`, `PENDING`, `DELAYED`, and
+`SUSPENDED` workflows, so the queue-only listing cannot be treated as
+runnable backlog. `listQueuedBacklog` now keeps only rows whose status is
+`ENQUEUED` or `PENDING`, applies the same filter to the explicit `PENDING`
+listing, and filters before deduplicating by workflow UUID. A missing or
+unknown status is not counted. This matches the public autoscaling docs,
+which define `queueDepth` as the `ENQUEUED` and `PENDING` backlog
+([upstream autoscaling docs](https://docs.dbos.dev/production/autoscaling),
+confirmed 2026-12-16). Suspended and delayed work therefore no longer
+keeps old application versions in the recommendations. A version sized
+to zero because its only work is suspended or delayed is not evidence
+that its deployment can be retired: that work may become runnable later
+and needs an executor of its original version, so retirement needs a
+separately documented reassignment, upgrade, or drain mechanism. There
+is no API schema change: `queueDepth` still reports the runnable backlog
+for a version.

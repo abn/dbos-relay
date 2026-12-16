@@ -113,8 +113,29 @@ func queueDispatchError(err error) (int, gen.ErrorModel) {
 	return RouterErrorToModel(err)
 }
 
+// runnableBacklogStatus reports whether a queued workflow contributes to
+// autoscaling backlog. Upstream defines queueDepth as the ENQUEUED plus
+// PENDING depth on the policy queue
+// (https://docs.dbos.dev/production/autoscaling, confirmed 2026-12-16):
+// DELAYED and SUSPENDED work is not runnable now and must not keep a
+// version alive. A missing or unknown status is treated the same way
+// rather than counted optimistically.
+func runnableBacklogStatus(status *string) bool {
+	if status == nil {
+		return false
+	}
+	switch *status {
+	case "ENQUEUED", "PENDING":
+		return true
+	default:
+		return false
+	}
+}
+
 // listQueuedBacklog pages through queued workflows for one queue,
-// grouping ENQUEUED and PENDING rows by application version.
+// grouping runnable ENQUEUED and PENDING rows by application version. The
+// queue-only listing also reports DELAYED and SUSPENDED workflows, so rows
+// are filtered by status before deduplication.
 func (s *Server) listQueuedBacklog(ctx context.Context, orgName, appName, queue string) (map[string]int64, error) {
 	depths := make(map[string]int64)
 	seen := make(map[string]struct{})
@@ -150,6 +171,13 @@ func (s *Server) listQueuedBacklog(ctx context.Context, orgName, appName, queue 
 				return nil, &queueValidationError{fmt.Sprintf("list queued workflows failed: %s", *resp.ErrorMessage)}
 			}
 			for _, wf := range resp.Output {
+				// Only runnable backlog counts. Filter before
+				// deduplicating so a suspended row in one listing
+				// cannot hide the same workflow reported as pending
+				// in the other.
+				if !runnableBacklogStatus(wf.Status) {
+					continue
+				}
 				// Dedup across the ENQUEUED and PENDING listings: an
 				// executor that reports a workflow in both must not
 				// inflate the depth.
