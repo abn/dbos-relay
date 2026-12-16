@@ -149,8 +149,8 @@ func (d *RecoveryDispatcher) RecoverDeadExecutor(ctx context.Context, appID pgty
 	// unavailable, fall through to the WebSocket path.
 	if d.direct != nil && d.direct.HasDirectRecovery(appID) {
 		ids, directErr := d.direct.Recover(ctx, appID, []string{deadExecutorID}, deadVersion)
-		if errors.Is(directErr, dataplane.ErrUnsupportedSchema) {
-			d.opts.Logger.Error("database recovery refused: unsupported schema version",
+		if errors.Is(directErr, dataplane.ErrUnsupportedSchema) || errors.Is(directErr, dataplane.ErrUnsupportedSharding) {
+			d.opts.Logger.Error("database recovery refused: unsupported database state",
 				"deadExecutorID", deadExecutorID,
 				"error", directErr,
 			)

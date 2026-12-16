@@ -1,11 +1,13 @@
 package doctor
 
 import (
+	"context"
 	"errors"
 	"strconv"
 	"strings"
 	"testing"
 
+	"github.com/abn/relay/internal/dataplane"
 	"github.com/abn/relay/internal/protocol"
 )
 
@@ -100,6 +102,148 @@ func TestAddSchemaConnectFailureUnparseable(t *testing.T) {
 	if len(report.Checks) != 0 {
 		t.Fatalf("unexpected checks for a non-schema error: %+v", report.Checks)
 	}
+}
+
+func TestAddShardingConnectFailure(t *testing.T) {
+	report := &Report{}
+	// The SDK does not export the sharded-schema sentinel, so its message is
+	// the only public signal. This is the v1.11.0 wording.
+	err := errors.New("failed to create dbos client: sharded system schema: the DBOS system schema dbos is sharded. Enable sharding to use it: set Sharding in dbos.Config or dbos.ClientConfig")
+	if !addShardingConnectFailure(report, resolvedApp{Name: "orders"}, err) {
+		t.Fatal("expected the sharded schema error to be recognised")
+	}
+	check := findCheck(t, report, "data-plane.sharding[orders]")
+	if check.Status != StatusFail {
+		t.Errorf("status = %s, want FAIL", check.Status)
+	}
+	for _, want := range []string{"sharded", "not supported"} {
+		if !strings.Contains(check.Detail, want) {
+			t.Errorf("detail = %q, want it to contain %q", check.Detail, want)
+		}
+	}
+	if !strings.Contains(check.Detail, "PostgreSQL") {
+		t.Errorf("detail = %q, want it to name the PostgreSQL path", check.Detail)
+	}
+	for _, want := range []string{"unsharded", "Attached"} {
+		if !strings.Contains(check.Remedy, want) {
+			t.Errorf("remedy = %q, want it to contain %q", check.Remedy, want)
+		}
+	}
+
+	if addShardingConnectFailure(report, resolvedApp{Name: "orders"}, errors.New("connection refused")) {
+		t.Fatal("expected a non-sharding error not to be recognised")
+	}
+}
+
+// shardedResultClient stands in for a connected client whose next public
+// result carries a shard key. It never contacts a database.
+type shardedResultClient struct {
+	err error
+}
+
+func (c *shardedResultClient) Dispatch(context.Context, protocol.Message) (protocol.Message, error) {
+	return nil, c.err
+}
+
+func (c *shardedResultClient) GetEvent(context.Context, string, string) (dataplane.WorkflowEvent, error) {
+	return dataplane.WorkflowEvent{}, c.err
+}
+
+func (c *shardedResultClient) Enqueue(context.Context, dataplane.EnqueueWorkflowInput) (dataplane.EnqueueWorkflowResult, error) {
+	return dataplane.EnqueueWorkflowResult{}, c.err
+}
+
+func (c *shardedResultClient) Send(context.Context, dataplane.SendWorkflowMessageInput) error {
+	return c.err
+}
+
+func (c *shardedResultClient) Recover(context.Context, []string, string) ([]string, error) {
+	return nil, c.err
+}
+
+func (c *shardedResultClient) HasPendingWorkflows(context.Context, string, string) (bool, error) {
+	return false, c.err
+}
+
+func (c *shardedResultClient) Close() error { return nil }
+
+// TestShardedResultMapping proves a sharded result returned after connecting
+// is reported as a sharding failure, not as a database permission problem.
+func TestShardedResultMapping(t *testing.T) {
+	client := &shardedResultClient{err: dataplane.ErrUnsupportedSharding}
+
+	t.Run("read", func(t *testing.T) {
+		report := &Report{}
+		addReadCheck(context.Background(), report, resolvedApp{Name: "orders"}, client)
+		findCheck(t, report, "data-plane.sharding[orders]")
+		read := findCheck(t, report, "data-plane.read[orders]")
+		if read.Status != StatusSkip {
+			t.Errorf("read status = %s, want SKIP", read.Status)
+		}
+		if strings.Contains(read.Remedy, "Grant the database role") {
+			t.Errorf("read remedy = %q, must not suggest a permission fix", read.Remedy)
+		}
+	})
+
+	t.Run("schedule", func(t *testing.T) {
+		report := &Report{}
+		addScheduleCheck(context.Background(), report, resolvedApp{Name: "orders"}, client)
+		findCheck(t, report, "data-plane.sharding[orders]")
+		schedules := findCheck(t, report, "schedules[orders]")
+		if schedules.Status != StatusSkip {
+			t.Errorf("schedule status = %s, want SKIP", schedules.Status)
+		}
+		if strings.Contains(schedules.Remedy, "Grant the database role") {
+			t.Errorf("schedule remedy = %q, must not suggest a permission fix", schedules.Remedy)
+		}
+	})
+
+	t.Run("one sharding check for read and schedule", func(t *testing.T) {
+		report := &Report{}
+		addReadCheck(context.Background(), report, resolvedApp{Name: "orders"}, client)
+		addScheduleCheck(context.Background(), report, resolvedApp{Name: "orders"}, client)
+		count := 0
+		for _, check := range report.Checks {
+			if check.ID == "data-plane.sharding[orders]" {
+				count++
+			}
+		}
+		if count != 1 {
+			t.Fatalf("sharding checks = %d, want 1: %+v", count, report.Checks)
+		}
+	})
+}
+
+func TestAddArchiveExternalCheck(t *testing.T) {
+	t.Run("default refusal", func(t *testing.T) {
+		report := &Report{}
+		addArchiveExternalCheck(report, resolvedApp{Name: "orders"})
+		check := findCheck(t, report, "data-plane.archive-external[orders]")
+		if check.Status != StatusSkip {
+			t.Errorf("status = %s, want SKIP", check.Status)
+		}
+		if !strings.Contains(check.Detail, "refused by default") {
+			t.Errorf("detail = %q, want the default refusal", check.Detail)
+		}
+		if !strings.Contains(check.Remedy, "application's tooling") {
+			t.Errorf("remedy = %q, want external cleanup with app tooling", check.Remedy)
+		}
+		if strings.Contains(check.Remedy, "garbage collection") {
+			t.Errorf("remedy = %q, must not claim the SDK garbage-collects external objects", check.Remedy)
+		}
+	})
+
+	t.Run("opt-in is a warning", func(t *testing.T) {
+		report := &Report{}
+		addArchiveExternalCheck(report, resolvedApp{Name: "orders", AllowUnverifiedDelete: true})
+		check := findCheck(t, report, "data-plane.archive-external[orders]")
+		if check.Status != StatusWarn {
+			t.Errorf("status = %s, want WARN", check.Status)
+		}
+		if !strings.Contains(check.Detail, "allow_unverified_delete is enabled") {
+			t.Errorf("detail = %q, want the opt-in warning", check.Detail)
+		}
+	})
 }
 
 func TestAddSchemaCheckUnknownVersionWarns(t *testing.T) {

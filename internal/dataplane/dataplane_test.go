@@ -789,6 +789,13 @@ func TestManager_WriteOperationsRequireReadWrite(t *testing.T) {
 	if err := mgr.Send(context.Background(), appID, sendInput); !errors.Is(err, dataplane.ErrReadOnlyMode) {
 		t.Fatalf("expected read-only send to fail, got %v", err)
 	}
+	// Import is a mutation even though the database path cannot execute it:
+	// the read-only gate rejects it before any executor fallback.
+	if _, err := mgr.Dispatch(context.Background(), appID, &protocol.ImportWorkflowRequest{
+		Envelope: protocol.Envelope{Type: protocol.MessageTypeImportWorkflow, RequestID: "import"},
+	}); !errors.Is(err, dataplane.ErrReadOnlyMode) {
+		t.Fatalf("expected read-only import to fail, got %v", err)
+	}
 	if enqueueCalls != 0 || sendCalls != 0 {
 		t.Fatalf("read-only writes reached the client: enqueue=%d send=%d", enqueueCalls, sendCalls)
 	}

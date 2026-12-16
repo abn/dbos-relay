@@ -14,11 +14,13 @@ import (
 )
 
 var (
-	ErrNoDataPlaneConfigured = errors.New("no data-plane configured for application")
-	ErrReadOnlyMode          = errors.New("data-plane is in read-only mode")
-	ErrUnsupportedOperation  = errors.New("operation not supported by data-plane")
-	ErrUnsupportedSchema     = errors.New("direct mutations are not supported for this schema version")
-	ErrEventNotFound         = errors.New("workflow event not found")
+	ErrNoDataPlaneConfigured  = errors.New("no data-plane configured for application")
+	ErrReadOnlyMode           = errors.New("data-plane is in read-only mode")
+	ErrUnsupportedOperation   = errors.New("operation not supported by data-plane")
+	ErrUnsupportedSchema      = errors.New("direct mutations are not supported for this schema version")
+	ErrUnsupportedSharding    = errors.New("sharded system databases are not supported by the Direct data plane")
+	ErrUnverifiedArchiveState = errors.New("archive and external-object state cannot be verified through the public client")
+	ErrEventNotFound          = errors.New("workflow event not found")
 )
 
 // Mode defines the access mode for an application's data plane connection.
@@ -68,6 +70,12 @@ type AppConfig struct {
 	Integration      Integration
 	MaxConnections   int
 	StatementTimeout time.Duration
+	// AllowUnverifiedDelete permits explicit delete and row-deleting
+	// retention when archive and external-object state cannot be inspected
+	// through the public client. Default false: destructive operations are
+	// refused until the operator confirms the application has no
+	// archive_pending rows or external objects.
+	AllowUnverifiedDelete bool
 	// Logger receives the SDK client's diagnostics. A nil logger leaves the
 	// SDK default in place.
 	Logger *slog.Logger
@@ -157,7 +165,7 @@ func NonDatabaseReason(msgType protocol.MessageType) string {
 	case protocol.MessageTypeExportWorkflow:
 		return "workflow export requires a live executor: the serialized workflow format belongs to the executor and the MIT Go client has no export operation"
 	case protocol.MessageTypeImportWorkflow:
-		return "workflow import is not supported in Direct mode: the MIT Go client has no import operation and Direct mode does not retry a mutation over an executor socket"
+		return "workflow import requires a live executor: the MIT Go client has no import operation"
 	default:
 		return ""
 	}

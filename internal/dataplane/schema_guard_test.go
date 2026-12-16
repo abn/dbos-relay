@@ -5,7 +5,11 @@ import (
 	"errors"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
+	"time"
+
+	"github.com/dbos-inc/dbos-transact-golang/dbos"
 
 	"github.com/abn/relay/internal/protocol"
 )
@@ -354,4 +358,295 @@ func TestSchemaGuard_Version143FailsMutations(t *testing.T) {
 	if err == nil || !errors.Is(err, ErrUnsupportedSchema) {
 		t.Fatalf("error = %v, want ErrUnsupportedSchema", err)
 	}
+}
+
+// TestSDKClientConfigNeverEnablesShardingOrExternalStorage pins the
+// unsharded invariant: Relay has no sharded routing and no external storage,
+// so the client configuration must never turn either on.
+func TestSDKClientConfigNeverEnablesShardingOrExternalStorage(t *testing.T) {
+	cfg := sdkClientConfig("postgres://example/db", "orders", nil, time.Second)
+	if cfg.Sharding {
+		t.Fatal("sdkClientConfig enabled sharding")
+	}
+	if len(cfg.ExternalStores) != 0 {
+		t.Fatalf("sdkClientConfig configured %d external store(s)", len(cfg.ExternalStores))
+	}
+	// A Conductor client has its own sharding rules, so Relay must not
+	// configure one either.
+	if cfg.ConductorAPIKey != "" || cfg.ConductorURL != "" {
+		t.Fatalf("sdkClientConfig configured Conductor (api key set=%v, url=%q)", cfg.ConductorAPIKey != "", cfg.ConductorURL)
+	}
+}
+
+func TestObserveShardKeyEmptyKeyLeavesClientUnpoisoned(t *testing.T) {
+	client := &SDKClient{}
+	if err := client.observeShardKey("workflow query", "wf-1", ""); err != nil {
+		t.Fatalf("empty shard key refused: %v", err)
+	}
+	if client.sharded.Load() {
+		t.Fatal("empty shard key must not mark the client sharded")
+	}
+	if err := client.shardingRefusal("enqueue"); err != nil {
+		t.Fatalf("client should remain usable: %v", err)
+	}
+}
+
+func TestObserveShardKeyRefusesAndPoisonsClient(t *testing.T) {
+	client := &SDKClient{}
+	err := client.observeShardKey("workflow query", "wf-1", "tenant-a")
+	if !errors.Is(err, ErrUnsupportedSharding) {
+		t.Fatalf("error = %v, want ErrUnsupportedSharding", err)
+	}
+	if !strings.Contains(err.Error(), "tenant-a") || !strings.Contains(err.Error(), "wf-1") {
+		t.Errorf("error should name the workflow and shard key: %v", err)
+	}
+	if !client.sharded.Load() {
+		t.Fatal("observing a shard key must mark the client sharded")
+	}
+	if err := client.shardingRefusal("enqueue"); !errors.Is(err, ErrUnsupportedSharding) {
+		t.Fatalf("later operation error = %v, want ErrUnsupportedSharding", err)
+	}
+}
+
+// TestObserveUnshardedStatuses refuses synthetic workflow rows. An unsharded
+// v1.11 client never loads shard columns, so this proves the backstop rather
+// than a real sharded database.
+func TestObserveUnshardedStatuses(t *testing.T) {
+	tests := []struct {
+		name   string
+		status dbos.WorkflowStatus
+	}{
+		{name: "unsharded", status: dbos.WorkflowStatus{ID: "wf-1"}},
+		{name: "shard key", status: dbos.WorkflowStatus{ID: "wf-1", ShardKey: "tenant-a"}},
+		{name: "parent shard key", status: dbos.WorkflowStatus{ID: "wf-1", ParentShardKey: "tenant-a"}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			client := &SDKClient{}
+			err := client.observeUnshardedStatuses([]dbos.WorkflowStatus{tc.status})
+			if tc.status.ShardKey == "" && tc.status.ParentShardKey == "" {
+				if err != nil {
+					t.Fatalf("unsharded status refused: %v", err)
+				}
+				return
+			}
+			if !errors.Is(err, ErrUnsupportedSharding) {
+				t.Fatalf("error = %v, want ErrUnsupportedSharding", err)
+			}
+		})
+	}
+}
+
+func TestObserveUnshardedSteps(t *testing.T) {
+	client := &SDKClient{}
+	if err := client.observeUnshardedSteps("wf-1", []dbos.StepInfo{{StepID: 1}}); err != nil {
+		t.Fatalf("unsharded step refused: %v", err)
+	}
+	err := client.observeUnshardedSteps("wf-1", []dbos.StepInfo{{StepID: 1, ChildShardKey: "tenant-a"}})
+	if !errors.Is(err, ErrUnsupportedSharding) {
+		t.Fatalf("error = %v, want ErrUnsupportedSharding", err)
+	}
+}
+
+func TestObserveUnshardedSchedules(t *testing.T) {
+	client := &SDKClient{}
+	if err := client.observeUnshardedSchedules([]dbos.WorkflowSchedule{{ScheduleName: "nightly"}}); err != nil {
+		t.Fatalf("unsharded schedule refused: %v", err)
+	}
+	err := client.observeUnshardedSchedules([]dbos.WorkflowSchedule{{ScheduleName: "nightly", ShardKey: "tenant-a"}})
+	if !errors.Is(err, ErrUnsupportedSharding) {
+		t.Fatalf("error = %v, want ErrUnsupportedSharding", err)
+	}
+}
+
+// TestShardedClientRefusesEveryOperation proves the latch closes every public
+// path before it reaches the SDK. The latch is set directly because a sharded
+// database cannot be reached with Sharding disabled; a zero-value SDKClient has
+// no DBOS client, so a path that got past the latch would panic or return a
+// different error.
+func TestShardedClientRefusesEveryOperation(t *testing.T) {
+	poisoned := func() *SDKClient {
+		client := &SDKClient{}
+		client.sharded.Store(true)
+		return client
+	}
+	tests := []struct {
+		name string
+		call func(*SDKClient) error
+	}{
+		{
+			name: "dispatch read",
+			call: func(c *SDKClient) error {
+				_, err := c.Dispatch(context.Background(), &protocol.ListWorkflowsRequest{
+					Envelope: protocol.Envelope{Type: protocol.MessageTypeListWorkflows, RequestID: "1"},
+				})
+				return err
+			},
+		},
+		{
+			name: "dispatch mutation",
+			call: func(c *SDKClient) error {
+				_, err := c.Dispatch(context.Background(), &protocol.CancelWorkflowRequest{
+					Envelope:   protocol.Envelope{Type: protocol.MessageTypeCancel, RequestID: "2"},
+					WorkflowID: "wf-1",
+				})
+				return err
+			},
+		},
+		{
+			name: "enqueue",
+			call: func(c *SDKClient) error {
+				_, err := c.Enqueue(context.Background(), EnqueueWorkflowInput{
+					WorkflowName: "wf", QueueName: "q", Payload: []byte(`{}`),
+				})
+				return err
+			},
+		},
+		{
+			name: "send",
+			call: func(c *SDKClient) error {
+				return c.Send(context.Background(), SendWorkflowMessageInput{
+					DestinationID: "wf-1", Payload: []byte(`{}`),
+				})
+			},
+		},
+		{
+			name: "recover",
+			call: func(c *SDKClient) error {
+				_, err := c.Recover(context.Background(), []string{"exec-1"}, "v1")
+				return err
+			},
+		},
+		{
+			name: "event",
+			call: func(c *SDKClient) error {
+				_, err := c.GetEvent(context.Background(), "wf-1", "key")
+				return err
+			},
+		},
+		{
+			name: "has pending",
+			call: func(c *SDKClient) error {
+				_, err := c.HasPendingWorkflows(context.Background(), "exec-1", "v1")
+				return err
+			},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			err := tc.call(poisoned())
+			if !errors.Is(err, ErrUnsupportedSharding) {
+				t.Fatalf("error = %v, want ErrUnsupportedSharding", err)
+			}
+			if !strings.Contains(err.Error(), "restart Relay") {
+				t.Errorf("error should explain the latch: %v", err)
+			}
+		})
+	}
+}
+
+// TestShardedLatchIsRaceSafe exercises concurrent observation and refusal under
+// -race. The latch is an atomic, and the refusal must never read it as unset
+// after an observation has stored it.
+func TestShardedLatchIsRaceSafe(t *testing.T) {
+	client := &SDKClient{}
+	var wg sync.WaitGroup
+	for i := 0; i < 16; i++ {
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			_ = client.observeShardKey("workflow query", "wf-1", "tenant-a")
+		}()
+		go func() {
+			defer wg.Done()
+			_ = client.shardingRefusal("enqueue")
+		}()
+	}
+	wg.Wait()
+	if !client.sharded.Load() {
+		t.Fatal("concurrent observations must leave the latch set")
+	}
+}
+
+func TestRetentionMayDelete(t *testing.T) {
+	cutoff := 1
+	zero := 0
+	negative := -1
+	tests := []struct {
+		name string
+		body protocol.RetentionRequestBody
+		want bool
+	}{
+		{name: "empty", body: protocol.RetentionRequestBody{}, want: false},
+		{name: "timeout only", body: protocol.RetentionRequestBody{TimeoutCutoffEpochMs: &cutoff}, want: false},
+		{name: "batch size only", body: protocol.RetentionRequestBody{GCBatchSize: &cutoff}, want: false},
+		{name: "time cutoff", body: protocol.RetentionRequestBody{GCCutoffEpochMs: &cutoff}, want: true},
+		{name: "rows threshold", body: protocol.RetentionRequestBody{GCRowsThreshold: &cutoff}, want: true},
+		{name: "zero rows threshold is invalid", body: protocol.RetentionRequestBody{GCRowsThreshold: &zero}, want: false},
+		{name: "negative rows threshold is invalid", body: protocol.RetentionRequestBody{GCRowsThreshold: &negative}, want: false},
+		{name: "negative batch is invalid", body: protocol.RetentionRequestBody{GCCutoffEpochMs: &cutoff, GCBatchSize: &negative}, want: false},
+		{name: "time cutoff with invalid rows threshold", body: protocol.RetentionRequestBody{GCCutoffEpochMs: &cutoff, GCRowsThreshold: &negative}, want: false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := retentionMayDelete(tc.body); got != tc.want {
+				t.Fatalf("retentionMayDelete() = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// TestDeleteAndRetentionRequireUnverifiedDeleteOptIn proves the archive guard
+// runs on the Dispatch paths before any SDK call. The schema guard is allowed so
+// it cannot mask the archive refusal.
+func TestDeleteAndRetentionRequireUnverifiedDeleteOptIn(t *testing.T) {
+	allowed := newSchemaGuardPolicy(DirectSchemaVersion, true)
+	cutoff := 1
+
+	t.Run("delete refused by default", func(t *testing.T) {
+		client := &SDKClient{schemaGuard: allowed}
+		_, err := client.Dispatch(context.Background(), &protocol.DeleteWorkflowRequest{
+			Envelope:   protocol.Envelope{Type: protocol.MessageTypeDelete, RequestID: "delete"},
+			WorkflowID: "wf-1",
+		})
+		if !errors.Is(err, ErrUnverifiedArchiveState) {
+			t.Fatalf("error = %v, want ErrUnverifiedArchiveState", err)
+		}
+		if !strings.Contains(err.Error(), "allow_unverified_delete") {
+			t.Errorf("error should name the opt-in: %v", err)
+		}
+	})
+
+	t.Run("deleting retention refused by default", func(t *testing.T) {
+		client := &SDKClient{schemaGuard: allowed}
+		_, err := client.Dispatch(context.Background(), &protocol.RetentionRequest{
+			Envelope: protocol.Envelope{Type: protocol.MessageTypeRetention, RequestID: "retention"},
+			Body:     protocol.RetentionRequestBody{GCCutoffEpochMs: &cutoff},
+		})
+		if !errors.Is(err, ErrUnverifiedArchiveState) {
+			t.Fatalf("error = %v, want ErrUnverifiedArchiveState", err)
+		}
+	})
+
+	t.Run("cancel-only retention passes the archive guard", func(t *testing.T) {
+		client := &SDKClient{schemaGuard: allowed}
+		_, err := client.Dispatch(context.Background(), &protocol.RetentionRequest{
+			Envelope: protocol.Envelope{Type: protocol.MessageTypeRetention, RequestID: "retention"},
+			Body:     protocol.RetentionRequestBody{TimeoutCutoffEpochMs: &cutoff},
+		})
+		if errors.Is(err, ErrUnverifiedArchiveState) {
+			t.Fatalf("cancel-only retention must not need the opt-in: %v", err)
+		}
+	})
+
+	t.Run("opt-in reaches the SDK", func(t *testing.T) {
+		client := &SDKClient{schemaGuard: allowed, config: AppConfig{AllowUnverifiedDelete: true}}
+		_, err := client.Dispatch(context.Background(), &protocol.DeleteWorkflowRequest{
+			Envelope:   protocol.Envelope{Type: protocol.MessageTypeDelete, RequestID: "delete"},
+			WorkflowID: "wf-1",
+		})
+		if errors.Is(err, ErrUnverifiedArchiveState) {
+			t.Fatalf("opt-in must pass the archive guard: %v", err)
+		}
+	})
 }

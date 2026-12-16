@@ -72,6 +72,8 @@ Flags:
 | `data-plane.read[app]` | A bounded workflow read succeeds through the SDK client. |
 | `data-plane.write[app]` | Read-write permission is either not required or reported as skipped because no non-destructive write probe exists. |
 | `schedules[app]` | Schedule names are unique and schedule ownership matches the application. |
+| `data-plane.sharding[app]` | The application is not sharded. On PostgreSQL, a schema with a `workflow_status.shard_key` column is refused at connection time; a sharded result returned after connecting is refused as well. SQLite has no sharded-schema check, and Relay never enables the SDK's sharding mode. |
+| `data-plane.archive-external[app]` | Reported as skipped, or warned when `allow_unverified_delete` is set: `archive_pending` and external-object state cannot be inspected through the MIT Go client. Direct delete and row-deleting retention are refused by default; the v1.11 delete does not touch external objects or stores, so verify their cleanup with the application's tooling. |
 | `rollback.application[app]` | Reported as skipped because Relay cannot verify an application database snapshot or the prior control plane. |
 | `probe.secret` | `RELAY_INTERNAL_SECRET` is present when Direct mode or authentication needs it. |
 | `probe.endpoint` | `/healthz` is reachable from this host. No heartbeat is posted. |

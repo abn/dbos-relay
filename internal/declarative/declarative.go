@@ -91,6 +91,10 @@ type DataPlane struct {
 	Integration          string            `yaml:"integration,omitempty"`
 	StatementTimeoutSecs int               `yaml:"statement_timeout_secs,omitempty"`
 	MaxConnections       int               `yaml:"max_connections,omitempty"`
+	// AllowUnverifiedDelete permits explicit delete and row-deleting retention
+	// when archive and external-object state cannot be verified through the
+	// public client. Default false.
+	AllowUnverifiedDelete bool `yaml:"allow_unverified_delete,omitempty"`
 }
 
 // ResolveConnectionURL resolves the connection URL expanding environment variables or reading secret files.

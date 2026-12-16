@@ -17,17 +17,19 @@ import (
 )
 
 var (
-	ErrOrgNotFound          = errors.New("organisation not found")
-	ErrAppNotFound          = errors.New("application not found")
-	ErrNoLiveExecutor       = errors.New("no live executor connected")
-	ErrExecutorTimeout      = errors.New("executor request timed out")
-	ErrExecutorError        = errors.New("executor returned an error")
-	ErrOperationUnsupported = errors.New("operation not supported")
-	ErrStoreUnavailable     = errors.New("store unavailable")
-	ErrDataPlaneUnavailable = errors.New("data-plane unavailable")
-	ErrEventNotFound        = errors.New("workflow event not found")
-	ErrReadOnlyMode         = dataplane.ErrReadOnlyMode
-	ErrUnsupportedSchema    = dataplane.ErrUnsupportedSchema
+	ErrOrgNotFound            = errors.New("organisation not found")
+	ErrAppNotFound            = errors.New("application not found")
+	ErrNoLiveExecutor         = errors.New("no live executor connected")
+	ErrExecutorTimeout        = errors.New("executor request timed out")
+	ErrExecutorError          = errors.New("executor returned an error")
+	ErrOperationUnsupported   = errors.New("operation not supported")
+	ErrStoreUnavailable       = errors.New("store unavailable")
+	ErrDataPlaneUnavailable   = errors.New("data-plane unavailable")
+	ErrEventNotFound          = errors.New("workflow event not found")
+	ErrReadOnlyMode           = dataplane.ErrReadOnlyMode
+	ErrUnsupportedSchema      = dataplane.ErrUnsupportedSchema
+	ErrUnsupportedSharding    = dataplane.ErrUnsupportedSharding
+	ErrUnverifiedArchiveState = dataplane.ErrUnverifiedArchiveState
 )
 
 type AppResolver interface {
@@ -149,7 +151,11 @@ func (r *DefaultRouter) Dispatch(ctx context.Context, orgName, appName string, m
 		switch {
 		case errors.Is(dpErr, dataplane.ErrReadOnlyMode):
 			return nil, fmt.Errorf("%w: %w", ErrReadOnlyMode, dpErr)
-		case errors.Is(dpErr, dataplane.ErrUnsupportedSchema):
+		case errors.Is(dpErr, dataplane.ErrUnsupportedSchema),
+			errors.Is(dpErr, dataplane.ErrUnsupportedSharding),
+			errors.Is(dpErr, dataplane.ErrUnverifiedArchiveState):
+			// Terminal: the database cannot be used safely, so the operation
+			// never falls back to an executor.
 			return nil, dpErr
 		case errors.Is(dpErr, dataplane.ErrUnsupportedOperation):
 			// Fall through to the executor.
@@ -396,6 +402,8 @@ func mapEventReadError(err error, workflowID, key string) error {
 		return fmt.Errorf("%w: %w", ErrReadOnlyMode, err)
 	case errors.Is(err, dataplane.ErrUnsupportedOperation):
 		return fmt.Errorf("%w: %w", ErrOperationUnsupported, err)
+	case errors.Is(err, dataplane.ErrUnsupportedSharding):
+		return err
 	case errors.Is(err, context.DeadlineExceeded):
 		return fmt.Errorf("%w: data-plane statement timeout: %w", ErrExecutorTimeout, err)
 	default:
@@ -407,7 +415,9 @@ func mapWriteError(err error) error {
 	switch {
 	case errors.Is(err, dataplane.ErrReadOnlyMode):
 		return fmt.Errorf("%w: %w", ErrReadOnlyMode, err)
-	case errors.Is(err, dataplane.ErrUnsupportedSchema):
+	case errors.Is(err, dataplane.ErrUnsupportedSchema),
+		errors.Is(err, dataplane.ErrUnsupportedSharding),
+		errors.Is(err, dataplane.ErrUnverifiedArchiveState):
 		return err
 	case errors.Is(err, dataplane.ErrUnsupportedOperation):
 		return fmt.Errorf("%w: %w", ErrOperationUnsupported, err)
@@ -436,7 +446,9 @@ func dataPlaneFailure(msg protocol.Message, dpErr error) (protocol.Message, erro
 		}
 		return nil, fmt.Errorf("%w: %w", ErrNoLiveExecutor, dpErr)
 	}
-	if errors.Is(dpErr, dataplane.ErrUnsupportedSchema) {
+	if errors.Is(dpErr, dataplane.ErrUnsupportedSchema) ||
+		errors.Is(dpErr, dataplane.ErrUnsupportedSharding) ||
+		errors.Is(dpErr, dataplane.ErrUnverifiedArchiveState) {
 		return nil, dpErr
 	}
 	if errors.Is(dpErr, dataplane.ErrReadOnlyMode) {
