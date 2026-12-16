@@ -55,7 +55,8 @@ func (m *DefaultManager) SetLogger(logger *slog.Logger) {
 }
 
 // RegisterApp configures and activates data-plane connectivity for an application.
-// Note: The underlying DBOS Go SDK client requires system database schema version 123 or higher.
+// Note: The underlying DBOS Go SDK client verifies the application system
+// database schema at startup and requires the current generation.
 func (m *DefaultManager) RegisterApp(cfg AppConfig) error {
 	if cfg.DatabaseURL == "" {
 		return fmt.Errorf("database URL is required")

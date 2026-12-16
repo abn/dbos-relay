@@ -646,7 +646,7 @@ func TestManager_SchemaGuardPrecedesReadOnlyGate(t *testing.T) {
 			}
 		})
 		t.Run(tc.name+" supported schema keeps read-only refusal", func(t *testing.T) {
-			mgr, _, recoverCalls := newManager(t, 125, true)
+			mgr, _, recoverCalls := newManager(t, dataplane.DirectSchemaVersion, true)
 			err := tc.run(ctx, mgr)
 			if !errors.Is(err, dataplane.ErrReadOnlyMode) {
 				t.Fatalf("expected ErrReadOnlyMode, got %v", err)

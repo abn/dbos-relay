@@ -2,26 +2,44 @@ package dataplane
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
+	"strconv"
 	"sync"
 )
 
+// DirectSchemaVersion is the current DBOS system database schema generation
+// Relay supports for Direct access. The pinned Go SDK client verifies this
+// version at startup and refuses older databases, so a below-floor database
+// never reaches Relay's own mutation guard.
+const DirectSchemaVersion = 142
+
 // DirectSchemaFloor is the oldest schema version the Direct client accepts.
-const DirectSchemaFloor = 123
+const DirectSchemaFloor = DirectSchemaVersion
 
 // DirectSchemaCeiling is the newest schema version Relay has tested for
 // Direct mutations. Schemas above this generation are tolerated for reads
 // but fail closed for writes until the window is expanded.
-const DirectSchemaCeiling = 125
+const DirectSchemaCeiling = DirectSchemaVersion
+
+// SchemaWindow describes the supported schema range for diagnostics. A single
+// supported generation renders as its version ("142"); a range renders as
+// "floor-ceiling".
+func SchemaWindow() string {
+	if DirectSchemaFloor == DirectSchemaCeiling {
+		return strconv.FormatInt(DirectSchemaFloor, 10)
+	}
+	return fmt.Sprintf("%d-%d", DirectSchemaFloor, DirectSchemaCeiling)
+}
 
 // SchemaCapture records the system database schema version the SDK client logs
 // after verifying an application system database. It is a shared handler so
 // both the dataplane client and the doctor can read the same values without
 // duplicating the slog.Handler logic.
 //
-// Provenance: dbos-inc/dbos-transact-golang v1.7.0,
-// dbos/internal/sysdb/system_database.go:725 and
-// dbos/internal/sysdb/sqlite_migrations.go:288. The client has no exported
+// Provenance: dbos-inc/dbos-transact-golang v1.11.0,
+// dbos/internal/sysdb/system_database.go:884 and
+// dbos/internal/sysdb/sqlite_migrations.go:372. The client has no exported
 // schema version accessor, so this is the only non-SQL path.
 type SchemaCapture struct {
 	mu       sync.Mutex

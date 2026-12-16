@@ -6,7 +6,7 @@
     "build": "tsc"
   },
   "dependencies": {
-    "@dbos-inc/dbos-sdk": "5.4.0",
+    "@dbos-inc/dbos-sdk": "5.8.0",
     "pg": "^8.13.0"
   },
   "devDependencies": {

@@ -10,27 +10,40 @@ import (
 	"github.com/abn/relay/internal/protocol"
 )
 
+// TestDirectSchemaVersion pins the supported generation to the schema the
+// pinned Go SDK client verifies at startup. A bump must be a deliberate change
+// alongside an SDK upgrade, not an accidental window drift.
+func TestDirectSchemaVersion(t *testing.T) {
+	if DirectSchemaVersion != 142 {
+		t.Fatalf("DirectSchemaVersion = %d, want 142", DirectSchemaVersion)
+	}
+	if DirectSchemaFloor != DirectSchemaVersion || DirectSchemaCeiling != DirectSchemaVersion {
+		t.Fatalf("schema window = %d-%d, want %d-%d", DirectSchemaFloor, DirectSchemaCeiling, DirectSchemaVersion, DirectSchemaVersion)
+	}
+	if got := SchemaWindow(); got != "142" {
+		t.Fatalf("SchemaWindow() = %q, want %q", got, "142")
+	}
+}
+
 // TestSchemaGuard_BoundaryVersions proves the window comparison works at
-// every boundary: 122 (below floor), 123 (floor), 125 (ceiling), 126 (above).
+// every boundary: below the floor, the floor, the ceiling, and above it.
 func TestSchemaGuard_BoundaryVersions(t *testing.T) {
 	tests := []struct {
+		name    string
 		version int64
 		seen    bool
 		allowed bool
 	}{
-		{version: 122, seen: true, allowed: false},
-		{version: 123, seen: true, allowed: true},
-		{version: 124, seen: true, allowed: true},
-		{version: 125, seen: true, allowed: true},
-		{version: 126, seen: true, allowed: false},
-		{version: 130, seen: true, allowed: false},
-		{version: 131, seen: true, allowed: false},
-		{version: 142, seen: true, allowed: false},
-		{version: 0, seen: false, allowed: false},
+		{name: "below floor", version: DirectSchemaFloor - 1, seen: true, allowed: false},
+		{name: "floor", version: DirectSchemaFloor, seen: true, allowed: true},
+		{name: "ceiling", version: DirectSchemaCeiling, seen: true, allowed: true},
+		{name: "above ceiling", version: DirectSchemaCeiling + 1, seen: true, allowed: false},
+		{name: "migration target", version: 130, seen: true, allowed: false},
+		{name: "unobserved", version: 0, seen: false, allowed: false},
 	}
 
 	for _, tc := range tests {
-		t.Run("v"+strconv.FormatInt(tc.version, 10), func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
 			policy := newSchemaGuardPolicy(tc.version, tc.seen)
 			if policy.allowed != tc.allowed {
 				t.Errorf("version %d seen=%v: allowed=%v, want %v", tc.version, tc.seen, policy.allowed, tc.allowed)
@@ -40,10 +53,11 @@ func TestSchemaGuard_BoundaryVersions(t *testing.T) {
 }
 
 // TestSchemaGuard_FailClosedOnNewSchema proves that mutations are rejected
-// when the schema version is outside the tested window.
+// when the schema version is outside the supported window.
 func TestSchemaGuard_FailClosedOnNewSchema(t *testing.T) {
+	newer := int64(DirectSchemaCeiling + 1)
 	client := &SDKClient{
-		schemaGuard: newSchemaGuardPolicy(131, true),
+		schemaGuard: newSchemaGuardPolicy(newer, true),
 	}
 
 	mutations := []struct {
@@ -69,8 +83,8 @@ func TestSchemaGuard_FailClosedOnNewSchema(t *testing.T) {
 			if err == nil || !errors.Is(err, ErrUnsupportedSchema) {
 				t.Fatalf("Dispatch(%s) error = %v, want ErrUnsupportedSchema", tc.name, err)
 			}
-			if !strings.Contains(err.Error(), "131") {
-				t.Errorf("error should mention schema version 131: %v", err)
+			if !strings.Contains(err.Error(), strconv.FormatInt(newer, 10)) {
+				t.Errorf("error should mention schema version %d: %v", newer, err)
 			}
 			if !strings.Contains(err.Error(), string(tc.msg.GetMessageType())) {
 				t.Errorf("error should mention operation %s: %v", tc.msg.GetMessageType(), err)
@@ -103,7 +117,7 @@ func TestSchemaGuard_UndispatchedMutationsFallThrough(t *testing.T) {
 				t.Fatalf("%s must not be treated as a database mutation", tc.msg.GetMessageType())
 			}
 			client := &SDKClient{
-				schemaGuard: newSchemaGuardPolicy(131, true),
+				schemaGuard: newSchemaGuardPolicy(DirectSchemaCeiling+1, true),
 			}
 			_, err := client.Dispatch(context.Background(), tc.msg)
 			if errors.Is(err, ErrUnsupportedSchema) {
@@ -113,7 +127,7 @@ func TestSchemaGuard_UndispatchedMutationsFallThrough(t *testing.T) {
 	}
 
 	client := &SDKClient{
-		schemaGuard: newSchemaGuardPolicy(131, true),
+		schemaGuard: newSchemaGuardPolicy(DirectSchemaCeiling+1, true),
 	}
 	_, err := client.Dispatch(context.Background(), &protocol.CancelWorkflowRequest{
 		Envelope:   protocol.Envelope{Type: protocol.MessageTypeCancel, RequestID: "3"},
@@ -142,7 +156,7 @@ func TestSchemaGuard_FailClosedOnUnknownVersion(t *testing.T) {
 }
 
 func TestSchemaGuard_WindowMessageUsesConstants(t *testing.T) {
-	window := strconv.FormatInt(DirectSchemaFloor, 10) + "-" + strconv.FormatInt(DirectSchemaCeiling, 10)
+	window := SchemaWindow()
 	client := &SDKClient{
 		schemaGuard: newSchemaGuardPolicy(DirectSchemaCeiling+1, true),
 	}
@@ -151,17 +165,17 @@ func TestSchemaGuard_WindowMessageUsesConstants(t *testing.T) {
 		WorkflowID: "wf-1",
 	})
 	if err == nil || !strings.Contains(err.Error(), window) {
-		t.Fatalf("error should mention tested window %s: %v", window, err)
+		t.Fatalf("error should mention supported window %s: %v", window, err)
 	}
 }
 
 func TestSchemaGuard_ReportsCapturedVersion(t *testing.T) {
 	client := &SDKClient{
-		schemaGuard: newSchemaGuardPolicy(124, true),
+		schemaGuard: newSchemaGuardPolicy(DirectSchemaVersion, true),
 	}
 	version, seen := client.SchemaVersion()
-	if !seen || version != 124 {
-		t.Fatalf("SchemaVersion() = (%d, %v), want (124, true)", version, seen)
+	if !seen || version != DirectSchemaVersion {
+		t.Fatalf("SchemaVersion() = (%d, %v), want (%d, true)", version, seen, DirectSchemaVersion)
 	}
 
 	unknown := &SDKClient{
@@ -175,7 +189,7 @@ func TestSchemaGuard_ReportsCapturedVersion(t *testing.T) {
 
 func TestSchemaGuard_AllowsReadsOnNewSchema(t *testing.T) {
 	client := &SDKClient{
-		schemaGuard: newSchemaGuardPolicy(131, true),
+		schemaGuard: newSchemaGuardPolicy(DirectSchemaCeiling+1, true),
 	}
 
 	// Reads should not be blocked by the schema guard (they will fail at
@@ -209,7 +223,7 @@ func TestSchemaGuard_AllowsReadsOnUnknownVersion(t *testing.T) {
 
 func TestSchemaGuard_AllowsMutationsOnTestedSchema(t *testing.T) {
 	client := &SDKClient{
-		schemaGuard: newSchemaGuardPolicy(125, true),
+		schemaGuard: newSchemaGuardPolicy(DirectSchemaVersion, true),
 	}
 
 	// The guard should pass; the error will come from the nil client.
@@ -221,13 +235,13 @@ func TestSchemaGuard_AllowsMutationsOnTestedSchema(t *testing.T) {
 		t.Fatal("expected error from nil client")
 	}
 	if errors.Is(err, ErrUnsupportedSchema) {
-		t.Errorf("mutation on schema 125 should not be blocked: %v", err)
+		t.Errorf("mutation on schema %d should not be blocked: %v", DirectSchemaVersion, err)
 	}
 }
 
 func TestSchemaGuard_EnqueueFailClosed(t *testing.T) {
 	client := &SDKClient{
-		schemaGuard: newSchemaGuardPolicy(131, true),
+		schemaGuard: newSchemaGuardPolicy(DirectSchemaCeiling+1, true),
 	}
 
 	_, err := client.Enqueue(context.Background(), EnqueueWorkflowInput{
@@ -245,7 +259,7 @@ func TestSchemaGuard_EnqueueFailClosed(t *testing.T) {
 
 func TestSchemaGuard_SendFailClosed(t *testing.T) {
 	client := &SDKClient{
-		schemaGuard: newSchemaGuardPolicy(131, true),
+		schemaGuard: newSchemaGuardPolicy(DirectSchemaCeiling+1, true),
 	}
 
 	err := client.Send(context.Background(), SendWorkflowMessageInput{
@@ -263,7 +277,7 @@ func TestSchemaGuard_SendFailClosed(t *testing.T) {
 
 func TestSchemaGuard_RecoverFailClosed(t *testing.T) {
 	client := &SDKClient{
-		schemaGuard: newSchemaGuardPolicy(131, true),
+		schemaGuard: newSchemaGuardPolicy(DirectSchemaCeiling+1, true),
 	}
 
 	_, err := client.Recover(context.Background(), []string{"exec-1"}, "v1")
@@ -277,7 +291,7 @@ func TestSchemaGuard_RecoverFailClosed(t *testing.T) {
 
 func TestSchemaGuard_RecoverEmptyListNoOp(t *testing.T) {
 	client := &SDKClient{
-		schemaGuard: newSchemaGuardPolicy(131, true),
+		schemaGuard: newSchemaGuardPolicy(DirectSchemaCeiling+1, true),
 	}
 
 	// Empty executor list should be a no-op even when schema guard would
@@ -291,9 +305,9 @@ func TestSchemaGuard_RecoverEmptyListNoOp(t *testing.T) {
 	}
 }
 
-func TestSchemaGuard_Version125AllowsMutations(t *testing.T) {
+func TestSchemaGuard_Version142AllowsMutations(t *testing.T) {
 	client := &SDKClient{
-		schemaGuard: newSchemaGuardPolicy(125, true),
+		schemaGuard: newSchemaGuardPolicy(DirectSchemaVersion, true),
 	}
 
 	// Enqueue should pass the guard (error from nil client, not schema guard)
@@ -306,31 +320,13 @@ func TestSchemaGuard_Version125AllowsMutations(t *testing.T) {
 		t.Fatal("expected error from nil client")
 	}
 	if errors.Is(err, ErrUnsupportedSchema) {
-		t.Errorf("schema 125 should allow enqueue: %v", err)
+		t.Errorf("schema %d should allow enqueue: %v", DirectSchemaVersion, err)
 	}
 }
 
-func TestSchemaGuard_Version123AllowsMutations(t *testing.T) {
+func TestSchemaGuard_Version141FailsMutations(t *testing.T) {
 	client := &SDKClient{
-		schemaGuard: newSchemaGuardPolicy(123, true),
-	}
-
-	_, err := client.Enqueue(context.Background(), EnqueueWorkflowInput{
-		WorkflowName: "test",
-		QueueName:    "test-q",
-		Payload:      []byte(`{"x":1}`),
-	})
-	if err == nil {
-		t.Fatal("expected error from nil client")
-	}
-	if errors.Is(err, ErrUnsupportedSchema) {
-		t.Errorf("schema 123 should allow enqueue: %v", err)
-	}
-}
-
-func TestSchemaGuard_Version126FailsMutations(t *testing.T) {
-	client := &SDKClient{
-		schemaGuard: newSchemaGuardPolicy(126, true),
+		schemaGuard: newSchemaGuardPolicy(DirectSchemaFloor-1, true),
 	}
 
 	_, err := client.Enqueue(context.Background(), EnqueueWorkflowInput{
@@ -343,41 +339,13 @@ func TestSchemaGuard_Version126FailsMutations(t *testing.T) {
 	}
 }
 
-func TestSchemaGuard_Version130FailsMutations(t *testing.T) {
+func TestSchemaGuard_Version143FailsMutations(t *testing.T) {
 	client := &SDKClient{
-		schemaGuard: newSchemaGuardPolicy(130, true),
+		schemaGuard: newSchemaGuardPolicy(DirectSchemaCeiling+1, true),
 	}
 
-	_, err := client.Enqueue(context.Background(), EnqueueWorkflowInput{
-		WorkflowName: "test",
-		QueueName:    "test-q",
-		Payload:      []byte(`{"x":1}`),
-	})
-	if err == nil || !errors.Is(err, ErrUnsupportedSchema) {
-		t.Fatalf("error = %v, want ErrUnsupportedSchema", err)
-	}
-}
-
-func TestSchemaGuard_Version142FailsMutations(t *testing.T) {
-	client := &SDKClient{
-		schemaGuard: newSchemaGuardPolicy(142, true),
-	}
-
-	_, err := client.Enqueue(context.Background(), EnqueueWorkflowInput{
-		WorkflowName: "test",
-		QueueName:    "test-q",
-		Payload:      []byte(`{"x":1}`),
-	})
-	if err == nil || !errors.Is(err, ErrUnsupportedSchema) {
-		t.Fatalf("error = %v, want ErrUnsupportedSchema", err)
-	}
-}
-
-func TestSchemaGuard_Version122FailsMutations(t *testing.T) {
-	client := &SDKClient{
-		schemaGuard: newSchemaGuardPolicy(122, true),
-	}
-
+	// The SDK client tolerates a newer schema for reads, so the guard is the
+	// only thing that fails writes closed on a future generation.
 	_, err := client.Enqueue(context.Background(), EnqueueWorkflowInput{
 		WorkflowName: "test",
 		QueueName:    "test-q",

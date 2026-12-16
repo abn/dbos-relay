@@ -224,15 +224,7 @@ func checkDataPlane(ctx context.Context, report *Report, app resolvedApp, opts O
 			"the SDK client rejected the application system database: "+SanitizeError(err),
 			"Check the connection URL, network path, database role, and schema generation.",
 		)
-		if current, required, ok := parseSchemaError(err); ok {
-			report.Add(
-				"direct.schema["+app.Name+"]",
-				StatusFail,
-				fmt.Sprintf("schema version %d is below the %d required by the Direct client.", current, required),
-				"Use Attached mode or migrate the application system database to schema 123 through 125 with its SDK.",
-			)
-			report.Add("data-plane.read["+app.Name+"]", StatusSkip, "the client could not connect.", "")
-		} else {
+		if !addSchemaConnectFailure(report, app, err) {
 			report.Add("direct.schema["+app.Name+"]", StatusSkip, "the client could not connect.", "")
 			report.Add("data-plane.read["+app.Name+"]", StatusSkip, "the client could not connect.", "")
 		}
@@ -279,7 +271,7 @@ func addSchemaCheck(report *Report, app resolvedApp, version int64, seen bool) {
 			"direct.schema["+app.Name+"]",
 			StatusWarn,
 			"the client verified the schema floor but did not report the exact version.",
-			"Confirm the application system database is within the supported window of 123 through 125 before production.",
+			fmt.Sprintf("Confirm the application system database is at the supported schema generation %s before production.", dataplane.SchemaWindow()),
 		)
 		return
 	}
@@ -289,24 +281,63 @@ func addSchemaCheck(report *Report, app resolvedApp, version int64, seen bool) {
 		report.Add(
 			"direct.schema["+app.Name+"]",
 			StatusFail,
-			fmt.Sprintf("schema version %d is below the supported window 123 through 125.", version),
-			"Use Attached mode or migrate the application system database with its SDK.",
+			fmt.Sprintf("schema version %d is below the supported schema generation %s.", version, dataplane.SchemaWindow()),
+			belowSchemaRemedy(),
 		)
 	case version > dataplane.DirectSchemaCeiling:
 		report.Add(
 			"direct.schema["+app.Name+"]",
 			StatusWarn,
-			fmt.Sprintf("schema version %d is newer than the tested window 123 through 125.", version),
-			"The client tolerates newer schemas, but Relay has not tested this generation. Validate reads and mutations in staging.",
+			fmt.Sprintf("schema version %d is newer than the supported schema generation %s.", version, dataplane.SchemaWindow()),
+			newerSchemaRemedy(),
 		)
 	default:
 		report.Add(
 			"direct.schema["+app.Name+"]",
 			StatusPass,
-			fmt.Sprintf("schema version %d is inside the supported window 123 through 125.", version),
+			fmt.Sprintf("schema version %d is the supported schema generation %s.", version, dataplane.SchemaWindow()),
 			"",
 		)
 	}
+}
+
+// belowSchemaRemedy is the guidance shown when an application database is
+// older than the schema this Relay release supports. It never names a
+// language-specific command: supported SDKs expose different ones, and Relay
+// never migrates the application database itself.
+func belowSchemaRemedy() string {
+	return fmt.Sprintf(
+		"Relay verifies the schema and never migrates it. Migrate the application system database to schema %s with its DBOS SDK's system schema migration command, or use Attached mode where available.",
+		dataplane.SchemaWindow(),
+	)
+}
+
+// newerSchemaRemedy is the guidance shown when the SDK accepted a schema
+// newer than this Relay release supports. Reads stay available; Direct
+// mutations are refused by the data-plane guard regardless of environment.
+func newerSchemaRemedy() string {
+	return fmt.Sprintf(
+		"The SDK client tolerates newer schemas for reads, but this Relay release refuses Direct mutations on schema generations newer than %s. Mutation support requires a Relay release that supports the newer schema generation.",
+		dataplane.SchemaWindow(),
+	)
+}
+
+// addSchemaConnectFailure records schema diagnostics for a client that could
+// not connect, and reports whether the failure carried a parseable schema
+// version error.
+func addSchemaConnectFailure(report *Report, app resolvedApp, connectErr error) bool {
+	current, required, ok := parseSchemaError(connectErr)
+	if !ok {
+		return false
+	}
+	report.Add(
+		"direct.schema["+app.Name+"]",
+		StatusFail,
+		fmt.Sprintf("schema version %d is below the %d required by the Direct client.", current, required),
+		belowSchemaRemedy(),
+	)
+	report.Add("data-plane.read["+app.Name+"]", StatusSkip, "the client could not connect.", "")
+	return true
 }
 
 func addReadCheck(ctx context.Context, report *Report, app resolvedApp, client dataplane.Client) {

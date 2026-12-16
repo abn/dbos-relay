@@ -1,2 +1,2 @@
-dbos==3.4.0
+dbos==3.8.0
 psycopg-binary>=3.3.0

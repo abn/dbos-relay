@@ -27,7 +27,7 @@ func TestUpdateAppRetentionSchemaGuardReturnsConflict(t *testing.T) {
 				return nil, fmt.Errorf("unexpected message %T", msg)
 			}
 			dispatched = true
-			return nil, fmt.Errorf("%w: schema version 131 is outside the tested window 123-125; refusing retention", router.ErrUnsupportedSchema)
+			return nil, fmt.Errorf("%w: schema version 143 is outside the supported schema window 142; refusing retention", router.ErrUnsupportedSchema)
 		},
 	}
 	store := &mockStoreReader{
@@ -64,7 +64,7 @@ func TestUpdateAppRetentionSchemaGuardReturnsConflict(t *testing.T) {
 	if ct := rec.Header().Get("Content-Type"); !strings.Contains(ct, "application/problem+json") {
 		t.Errorf("Content-Type = %q, want application/problem+json", ct)
 	}
-	if !strings.Contains(rec.Body.String(), "outside the tested window") {
+	if !strings.Contains(rec.Body.String(), "outside the supported schema window") {
 		t.Errorf("body should include schema refusal detail: %s", rec.Body.String())
 	}
 	if !dispatched {
@@ -91,7 +91,7 @@ func TestSetLatestAppVersionSchemaGuardReturnsConflict(t *testing.T) {
 				return nil, fmt.Errorf("unexpected message %T", msg)
 			}
 			dispatched = true
-			return nil, fmt.Errorf("%w: schema version 131 is outside the tested window 123-125; refusing set_latest_application_version", router.ErrUnsupportedSchema)
+			return nil, fmt.Errorf("%w: schema version 143 is outside the supported schema window 142; refusing set_latest_application_version", router.ErrUnsupportedSchema)
 		},
 	}
 	store := &mockStoreReader{
@@ -128,7 +128,7 @@ func TestSetLatestAppVersionSchemaGuardReturnsConflict(t *testing.T) {
 	if ct := rec.Header().Get("Content-Type"); !strings.Contains(ct, "application/problem+json") {
 		t.Errorf("Content-Type = %q, want application/problem+json", ct)
 	}
-	if !strings.Contains(rec.Body.String(), "outside the tested window") {
+	if !strings.Contains(rec.Body.String(), "outside the supported schema window") {
 		t.Errorf("body should include schema refusal detail: %s", rec.Body.String())
 	}
 	if !dispatched {

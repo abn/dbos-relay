@@ -52,8 +52,8 @@ func (p schemaGuardPolicy) refusalError(operation string) error {
 	if !p.seen || p.version == 0 {
 		return fmt.Errorf("%w: schema version was not observed; refusing %s", ErrUnsupportedSchema, operation)
 	}
-	return fmt.Errorf("%w: schema version %d is outside the tested window %d-%d; refusing %s",
-		ErrUnsupportedSchema, p.version, DirectSchemaFloor, DirectSchemaCeiling, operation)
+	return fmt.Errorf("%w: schema version %d is outside the supported schema window %s; refusing %s",
+		ErrUnsupportedSchema, p.version, SchemaWindow(), operation)
 }
 
 // SchemaVersion reports the application system database schema version observed
@@ -63,8 +63,9 @@ func (c *SDKClient) SchemaVersion() (int64, bool) {
 }
 
 // NewSDKClient initializes an SDKClient backed by dbos.NewClient.
-// Provenance: dbos-inc/dbos-transact-golang (commit fb3e33e0b4c3c709b9271eb935adce5eaf9386f5, dbos/dbos.go:779)
-// Note: Upstream DBOS Go SDK client requires system database schema version 123 or higher.
+// Provenance: dbos-inc/dbos-transact-golang v1.11.0, dbos/dbos.go:941. The
+// client path sets SkipMigrations at dbos/dbos.go:965, so Relay verifies the
+// application schema and never migrates it.
 func NewSDKClient(cfg AppConfig) (Client, error) {
 	return NewSDKClientWithContext(context.Background(), cfg)
 }
@@ -177,7 +178,7 @@ func (h *multiHandler) WithGroup(name string) slog.Handler {
 // handler on stdout at Info level. Used when cfg.Logger is nil so the SDK
 // client still emits its diagnostics instead of silently swallowing them.
 //
-// Provenance: dbos-inc/dbos-transact-golang v1.7.0, dbos/dbos.go:130-132
+// Provenance: dbos-inc/dbos-transact-golang v1.11.0, dbos/dbos.go:155
 // defines the default logger as a text handler on os.Stdout at Info level.
 func defaultLoggerHandler() slog.Handler {
 	return slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo})
@@ -1060,14 +1061,13 @@ func deleteTerminalWorkflowsBefore(cli dbos.Client, cutoff time.Time, batchSize 
 // outlived their creation time; the sweep covers PENDING, ENQUEUED, DELAYED,
 // and SUSPENDED. The Python SDK's _cancel_timed_out_workflows covers
 // PENDING, ENQUEUED, and DELAYED; SUSPENDED is added to match the broader
-// documented semantics. The pinned Go client (v1.7.0) accepts SUSPENDED as
-// a WorkflowStatusType string even though it has no named constant.
+// documented semantics.
 func activeTimeoutStatuses() []dbos.WorkflowStatusType {
 	return []dbos.WorkflowStatusType{
 		dbos.WorkflowStatusPending,
 		dbos.WorkflowStatusEnqueued,
 		dbos.WorkflowStatusDelayed,
-		dbos.WorkflowStatusType("SUSPENDED"),
+		dbos.WorkflowStatusSuspended,
 	}
 }
 
@@ -1103,8 +1103,8 @@ func cancelActiveWorkflowsBefore(cli dbos.Client, cutoff time.Time, batchSize in
 // GetEvent reads a single event value by key through the official MIT Go
 // client. The client returns a DBOS timeout when the key is not set, which is
 // translated to ErrEventNotFound; an event whose stored value is JSON null is a
-// successful read with a nil value. Source: dbos-transact-golang v1.7.0,
-// dbos/workflow.go GetEvent and dbos/serialization.go resolveDecoder.
+// successful read with a nil value. Source: dbos-transact-golang v1.11.0,
+// dbos/workflow.go GetEvent (line 4801) and dbos/serialization.go resolveDecoder.
 func (c *SDKClient) GetEvent(ctx context.Context, workflowID, key string) (WorkflowEvent, error) {
 	if workflowID == "" {
 		return WorkflowEvent{}, fmt.Errorf("workflow ID is required")
@@ -1130,8 +1130,8 @@ func (c *SDKClient) GetEvent(ctx context.Context, workflowID, key string) (Workf
 // Enqueue writes a workflow row to the application system database. The
 // payload is a JSON value wrapped in the SDK's portable JSON envelope, so an
 // executor in another language can decode it without Relay re-encoding the
-// value. Source: dbos-transact-golang v1.7.0, dbos/workflow.go Enqueue and
-// dbos/serialization.go PortableWorkflowArgs.
+// value. Source: dbos-transact-golang v1.11.0, dbos/workflow.go Enqueue (line
+// 2985) and dbos/serialization.go PortableWorkflowArgs.
 func (c *SDKClient) Enqueue(ctx context.Context, input EnqueueWorkflowInput) (EnqueueWorkflowResult, error) {
 	if err := c.schemaGuard.refusalError("enqueue"); err != nil {
 		return EnqueueWorkflowResult{}, err
@@ -1168,8 +1168,8 @@ func (c *SDKClient) Enqueue(ctx context.Context, input EnqueueWorkflowInput) (En
 
 // Send writes a notification row for the destination workflow. The payload is
 // a JSON value stored with the portable JSON serializer, so a receiver in
-// another language can decode it. Source: dbos-transact-golang v1.7.0,
-// dbos/workflow.go Send and dbos/serialization.go WithPortableSend.
+// another language can decode it. Source: dbos-transact-golang v1.11.0,
+// dbos/workflow.go Send (line 4285) and dbos/serialization.go WithPortableSend.
 func (c *SDKClient) Send(ctx context.Context, input SendWorkflowMessageInput) error {
 	if err := c.schemaGuard.refusalError("send"); err != nil {
 		return err
@@ -1201,7 +1201,7 @@ func (c *SDKClient) Send(ctx context.Context, input SendWorkflowMessageInput) er
 // substitute for a published client operation.
 
 // internalQueueName is the SDK's internal recovery queue. Source:
-// dbos-transact-golang v1.7.0, dbos/internal/models (InternalQueueName).
+// dbos-transact-golang v1.11.0, dbos/internal/models/queue.go:10 (InternalQueueName).
 const internalQueueName = "_dbos_internal_queue"
 
 // Recover re-enqueues the pending workflows owned by the given executors.
@@ -1222,7 +1222,15 @@ func (c *SDKClient) Recover(ctx context.Context, executorIDs []string, appVersio
 	if err != nil {
 		return nil, fmt.Errorf("resolving DBOS runtime for recovery: %w", err)
 	}
-	return runtime.SystemDB().ReenqueueForRecovery(ctx, executorIDs, appVersion, internalQueueName)
+	recovered, err := runtime.SystemDB().ReenqueueForRecovery(ctx, executorIDs, appVersion, internalQueueName)
+	if err != nil {
+		return nil, err
+	}
+	ids := make([]string, len(recovered))
+	for i, workflow := range recovered {
+		ids[i] = workflow.ID
+	}
+	return ids, nil
 }
 
 // HasPendingWorkflows reports whether the executor still owns PENDING

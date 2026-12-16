@@ -98,8 +98,8 @@ data_plane:
 		}
 	}
 
-	if got := findCheck(t, report, "direct.schema[orders]"); !strings.Contains(got.Detail, "123") {
-		t.Errorf("schema detail = %q, want schema 123", got.Detail)
+	if got := findCheck(t, report, "direct.schema[orders]"); got.Status != StatusPass || !strings.Contains(got.Detail, "supported schema generation 142") {
+		t.Errorf("schema check = %+v, want PASS for the supported generation 142", got)
 	}
 }
 
