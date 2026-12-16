@@ -245,6 +245,9 @@ or are deferred to later compatibility tiers:
 9. **Application name length**: Resolved. Relay's `validateAppName` now
     enforces 3 to 256 characters, matching the 2026-09-30 contract. The
     PostgreSQL check constraint was widened to a character-set and length
-    check (`name ~ '^[a-z0-9-_]+$' AND char_length(name) BETWEEN 3 AND 256`)
+    check (`name ~ '^[a-z0-9\-_]+$' AND char_length(name) BETWEEN 3 AND 256`)
     and the SQLite constraint to `length(name) <= 256` via migration 0010.
-    The declarative validator already accepted 3-256.
+    Rolling back across 0010 is refused before the down migration runs when
+    any application name exceeds 255 characters, leaving the schema clean at
+    version 10 with rows intact. The declarative validator already accepted
+    3-256.

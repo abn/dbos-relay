@@ -81,12 +81,10 @@ func TestRegisterAppNameValidation_Boundaries(t *testing.T) {
 					t.Errorf("status = %d, want %d", prob.StatusCode, tc.wantStatus)
 				}
 				if prob.Body.Detail == nil || *prob.Body.Detail == "" {
-					t.Errorf("expected non-empty detail, got %+v", prob.Body)
+					t.Fatalf("expected non-empty detail, got %+v", prob.Body)
 				}
-				if tc.wantDetailSub != "" {
-					if prob.Body.Detail == nil || !contains(*prob.Body.Detail, tc.wantDetailSub) {
-						t.Errorf("detail %q should contain %q", *prob.Body.Detail, tc.wantDetailSub)
-					}
+				if tc.wantDetailSub != "" && !contains(*prob.Body.Detail, tc.wantDetailSub) {
+					t.Errorf("detail %q should contain %q", *prob.Body.Detail, tc.wantDetailSub)
 				}
 			}
 		})

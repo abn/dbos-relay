@@ -180,11 +180,28 @@ func (b *sqliteBackend) MigrateDown(ctx context.Context, steps int) error {
 	if steps <= 0 {
 		steps = 1
 	}
+	version, _, err := m.Version()
+	if errors.Is(err, migrate.ErrNilVersion) {
+		version = 0
+	} else if err != nil {
+		return err
+	}
+	if err := preflightApplicationNameRollback(ctx, version, steps, b.countLongApplicationNames); err != nil {
+		return err
+	}
 	err = m.Steps(-steps)
 	if err != nil && !errors.Is(err, migrate.ErrNoChange) {
 		return err
 	}
 	return nil
+}
+
+func (b *sqliteBackend) countLongApplicationNames(ctx context.Context) (int64, error) {
+	var count int64
+	if err := b.db.QueryRowContext(ctx, countApplicationNamesOverLegacyLimitSQL).Scan(&count); err != nil {
+		return 0, err
+	}
+	return count, nil
 }
 
 func (b *sqliteBackend) ProbeWrite(ctx context.Context) error {
