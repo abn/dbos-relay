@@ -85,8 +85,13 @@ applications stay on pre-split SDKs. Direct mode coverage runs in
 `internal/dataplane` against a hermetic SQLite database and live PostgreSQL. The
 live cross-language fixtures run at schema 142 (Python `3.8.0` and TypeScript
 `5.8`), and unit schema-guard tests use synthetic versions below, at, and above
-the boundary plus an unknown version. Migration-path fixtures at 123, 125, and
-130 are planned, not present evidence. Skipped cells are reported by name in
+the boundary plus an unknown version. SQLite migration-path fixtures at 123,
+125, and the `v1.10.0` schema-130 cohort (SQLite baseline 129, because migration
+130 is PostgreSQL-only) are present in `tests/migration` and verify below-floor
+refusal, upgrade through the SDK command to 142, and served reads; PostgreSQL
+migration-path fixtures are not added. See [Supported
+SDKs](../usage/supported-sdks.md) and [Upgrading to schema generation
+142](../usage/upgrading.md). Skipped cells are reported by name in
 the execution summary; a skipped cell is not a passing cell.
 
 ## SDK version ceiling

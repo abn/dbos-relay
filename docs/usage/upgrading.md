@@ -216,12 +216,17 @@ TypeScript `v5.8` against PostgreSQL, and Python against SQLite. Unit
 schema-guard tests exercise synthetic versions below, at, and above the
 boundary plus an unknown version.
 
-Migration-path fixtures at 123, 125, and 130 are planned and not present. They
-would prove that a database at one of those generations is refused with the
-actionable diagnostic or upgraded with the SDK's system schema migration
-command and then served. Until they exist, this runbook is the documented
-procedure, not a tested migration path, and a successful upgrade is not
-evidence that Relay claims those generations at runtime. [ADR
+Migration-path fixtures now cover the SQLite cohorts at 123, 125, and the
+`v1.10.0` schema-130 cohort. They prove that a database at one of those
+generations is refused with the actionable diagnostic, upgraded with the SDK's
+system schema migration command (`dbos.Migrate` in the Go SDK) to 142, and then
+served a workflow list read. The schema-130 fixture records SQLite migration
+129 because migration 130 is PostgreSQL-only (the `send_message` function and
+its `search_path`). They are SQLite fixtures only: PostgreSQL migration-path
+fixtures are not added, and the live PostgreSQL and SQLite cells remain at 142.
+They do not mean Relay runs those generations. There is still no
+per-generation runtime, and a successful upgrade is not evidence that Relay
+claims those generations at runtime. [ADR
 0017](../adr/0017-direct-schema-generation-policy.md) records the same limits.
 
 ## Related

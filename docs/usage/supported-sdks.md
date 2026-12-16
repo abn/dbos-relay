@@ -120,12 +120,16 @@ and `1.4.0` at schema 130.
 Relay tests the current generation as its primary engine. Today the live
 cross-language fixtures run at 142, and unit schema-guard tests use synthetic
 versions below, at, and above the boundary plus an unknown version.
-Migration-path fixtures at 123, 125, and 130 are planned, not present
-evidence: they would check that a database at one of those generations is
-refused with the actionable diagnostic or upgraded with the SDK's system schema
-migration command to 142 and then served. Schema 123 through 125 also remain served by the previous Relay
-release line during the transition. Intermediate Python and TypeScript
-generations between 130 and 142 are waypoints on the same upgrade path.
+Migration-path fixtures are now present for the SQLite cohorts at 123, 125,
+and the `v1.10.0` schema-130 cohort (SQLite baseline 129, because migration 130
+is PostgreSQL-only). They check that a database at one of those generations is
+refused with the actionable diagnostic, upgraded with the SDK's system schema
+migration command to 142, and then served. They are SQLite fixtures only;
+PostgreSQL migration-path fixtures are not added, and the live PostgreSQL and
+SQLite cells remain at 142. Schema 123 through 125 also remain served by the
+previous Relay release line during the transition. Intermediate Python and
+TypeScript generations between 130 and 142 are waypoints on the same upgrade
+path.
 
 For schemas newer than 142, Relay fails Direct mutations closed with HTTP 409
 Conflict on HTTP routes, including retention PATCH and latest-version updates.
@@ -284,6 +288,9 @@ and live PostgreSQL tests. The multi-SDK matrix extension follows.
   applications in `examples/` and fails when a pinned Attached SDK version is
   above the ceiling recorded in this page. It reads files only, runs offline,
   and is part of `make test`.
+* `go test ./tests/migration` decompresses the old-cohort SQLite fixtures and
+  proves below-floor refusal, the SDK upgrade to 142, and a served workflow
+  list. It runs offline against the pinned SDK and is part of `make test`.
 * `make watch/java-connector` runs `scripts/watch-java-connector.py`, which
   clones the Java SDK and fails when the Conductor connector package has
   disappeared from the current ref compared with the recorded baseline. It
@@ -294,8 +301,9 @@ and live PostgreSQL tests. The multi-SDK matrix extension follows.
   suite runs Python `3.8.0` and TypeScript `v5.8` at schema 142 against
   PostgreSQL, and Python against SQLite without a server. Unit schema-guard
   tests use synthetic versions below, at, and above the boundary plus an
-  unknown version. Migration-path fixtures at 123, 125, and 130 are planned;
-  they are not part of the current evidence.
+  unknown version. SQLite migration-path fixtures at 123, 125, and the
+  `v1.10.0` schema-130 cohort verify refusal, upgrade through the SDK command,
+  and served reads; PostgreSQL migration-path fixtures are not added.
 
 ## Renewing a boundary
 

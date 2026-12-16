@@ -15,6 +15,20 @@ fails unsupported generations closed with actionable diagnostics, and documents
 the transition. A frozen compatibility bridge for legacy generations is not
 part of this decision and is not shipped.
 
+## Status update 2026-12-16
+
+SQLite migration-path fixtures for the 123, 125, and `v1.10.0` schema-130
+cohorts are now present under `tests/migration`, with provenance in
+`tests/migration/README.md`. They prove that a database at one of those
+generations is refused with the actionable diagnostic, upgraded with the public
+SDK `dbos.Migrate` API to 142, and then served a workflow list read. The
+schema-130 fixture records SQLite migration 129 because migration 130 is
+PostgreSQL-only. PostgreSQL migration-path fixtures are not added; live
+PostgreSQL and SQLite cells remain at 142. The acceptance-time text in
+decision point 7 is kept as history. The decision against a per-generation
+runtime is unchanged. See [Upgrading to schema generation
+142](../usage/upgrading.md) and [Supported SDKs](../usage/supported-sdks.md).
+
 ## Context
 
 [ADR 0015](0015-direct-mode-system-database.md) made Direct mode a first-class
@@ -110,17 +124,24 @@ The rules are:
    legacy window is six months after the current release ships; the exact
    sunset date is published in the release notes.
 
-7. **The test matrix is bounded and reports what exists.** Today the live
-   cross-language fixtures run at 142, with Python `3.8.0` and TypeScript
-   `v5.8`, and unit schema-guard tests exercise synthetic versions below, at,
-   and above the boundary plus an unknown version. Migration-path fixtures at
-   123, 125, and 130 are the planned target: they would prove that a database
-   at one of those generations is refused with the actionable diagnostic or
-   upgraded with the SDK's system schema migration command to 142 and then
-   served, and that the previous
-   release line remains available for 123 through 125 during the transition.
-   They are not present evidence yet, and the documentation says so until they
-   exist.
+7. **The test matrix is bounded and reports what exists.** When this ADR was
+   accepted, the live cross-language fixtures ran at 142, with Python `3.8.0`
+   and TypeScript `v5.8`, unit schema-guard tests exercised synthetic versions
+   below, at, and above the boundary plus an unknown version, and migration-path
+   fixtures at 123, 125, and 130 were the planned target rather than present
+   evidence. The planned target was to prove that a database at one of those
+   generations is refused with the actionable diagnostic or upgraded with the
+   SDK's system schema migration command to 142 and then served, and that the
+   previous release line remains available for 123 through 125 during the
+   transition.
+
+   As of the 2026-12-16 status update, SQLite migration-path fixtures at 123,
+   125, and the `v1.10.0` schema-130 cohort are present under `tests/migration`
+   and prove below-floor refusal with the actionable diagnostic, upgrade with
+   the SDK's system schema migration command to 142, and then served workflow
+   list reads. They are SQLite fixtures only: PostgreSQL migration-path
+   fixtures are not added, and the live PostgreSQL and SQLite cells remain at
+   142.
 
 This record amends ADR 0015 decision point 4 (the bounded schema window) and
 its `v1.7.0` rationale. It does not change ADR 0015's access mechanism,
@@ -134,9 +155,11 @@ liveness, payload, or database-support rules.
   silently stranded, and no old generation becomes a permanent second engine.
 - Relay can adopt new client capabilities without maintaining parallel
   implementations for old schemas.
-- The test matrix stays finite. The current evidence is the primary 142 cell
-  and synthetic guard tests; planned migration-path fixtures are a bounded
-  addition, not a conformance lane per generation.
+- The test matrix stays finite. The current evidence is the primary 142 cell,
+  synthetic guard tests, and the SQLite migration-path fixtures at 123, 125,
+  and the `v1.10.0` schema-130 cohort; the fixtures are a bounded addition, not
+  a conformance lane per generation. No PostgreSQL migration-path fixture is
+  added.
 - Schema upgrades are an operator action with real downtime and rollback
   risk. The documentation and `relay doctor` must make the required step and
   the snapshot-first advice visible before a cutover.
