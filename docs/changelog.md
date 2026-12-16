@@ -1,5 +1,28 @@
 # Changelog
 
+## [0.10.0](https://github.com/abn/dbos-relay/compare/v0.9.0...v0.10.0) (2026-12-16)
+
+
+### Features
+
+* **api:** add workflow extension writes ([00d8ed3](https://github.com/abn/dbos-relay/commit/00d8ed38cadb23df0fe3aa2ec9636075f8f549af))
+* **api:** allow partitioned queues in autoscaling policies ([62bc363](https://github.com/abn/dbos-relay/commit/62bc3635eb5675a61db98f941cecc483b4524d76))
+* **api:** enforce auth method allowlist ([d721df3](https://github.com/abn/dbos-relay/commit/d721df3151d9cda5178af00f940553ee0b177fb2))
+* **api:** expose schema-142 client fields ([ccc77ed](https://github.com/abn/dbos-relay/commit/ccc77eda1180b4a55d5365fcb92a0be85f99e7d4))
+* **config:** add auth method allowlist ([a92c46e](https://github.com/abn/dbos-relay/commit/a92c46e2024409e363010d9115e7b78611724fc7))
+* **dataplane:** move Direct engine to Go SDK v1.11 ([6d40f6d](https://github.com/abn/dbos-relay/commit/6d40f6d9f78866017c7897710f7a079cc8590a8a))
+
+
+### Bug Fixes
+
+* **api:** raise application name limit to 256 characters ([d15d83a](https://github.com/abn/dbos-relay/commit/d15d83ac56d70562a495f04fb59aeb0b204a8085))
+* **autoscale:** count only runnable backlog ([67a7249](https://github.com/abn/dbos-relay/commit/67a7249260dc240006105573e8e9f68b3572bc19))
+* **dataplane:** cancel delayed and suspended workflows in retention timeout sweep ([b0915e5](https://github.com/abn/dbos-relay/commit/b0915e537f3aff3914577b864d9f84d410b1c67d))
+* **dataplane:** fail closed on sharded rows ([6384ad1](https://github.com/abn/dbos-relay/commit/6384ad1cc98503ce82f6c6da05a74afd7bad49bb))
+* **dataplane:** harden schema guard against logger filtering and gaps ([cb1cf51](https://github.com/abn/dbos-relay/commit/cb1cf51704301822034b39942ced2016e4b0800e))
+* **site:** clarify wiki log and order pages ([1543275](https://github.com/abn/dbos-relay/commit/1543275651002a234911f7f07ccd5cd8ae2c81cd))
+* **store:** keep rollback clean when app names exceed 255 ([442db06](https://github.com/abn/dbos-relay/commit/442db065c219d37126e5f3129898ded0995ea381))
+
 ## [0.9.0](https://github.com/abn/dbos-relay/compare/v0.8.0...v0.9.0) (2026-12-15)
 
 
