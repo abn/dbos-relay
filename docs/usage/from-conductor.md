@@ -22,7 +22,8 @@ date in the release notes, and receives fixes, not features. Schema 130 and
 intermediate generations are migration targets on the same path. Attached mode
 remains supported within its SDK window. This guide covers both cutover paths.
 Read [Supported SDKs](supported-sdks.md) and [Direct mode](direct.md) before you
-start.
+start. For the full upgrade ordering across the application and Relay
+databases, see [Upgrading to schema generation 142](upgrading.md).
 
 ## Before you start
 
@@ -49,8 +50,8 @@ The SDK version and the application's system database schema decide the path.
 | Python `3.2.0` and below | Attached | Conductor URL and key |
 | TypeScript `5.2.11` and below | Attached | Conductor URL and key |
 | Java `1.2.0` and below | Attached | Conductor URL and key |
-| Schema 123 through 125 | Direct on the previous Relay release line | Relay `data_plane` connection on that line; probe for automatic recovery |
-| Schema 130 or an intermediate generation | Upgrade to schema 142 first | Run the application's DBOS SDK system schema migration command, then use this release |
+| Schema 123 through 125 | Direct on the previous Relay release line | Relay `data_plane` connection on that line; probe for automatic recovery. To move forward, upgrade the application to an SDK release containing the 142 migrations first |
+| Schema 130 or an intermediate generation | Upgrade to schema 142 first | Upgrade the application to an SDK release containing the 142 migrations, then run its DBOS SDK system schema migration command and use this release |
 | Schema 142 (Go `v1.11.0`, Python `3.8.0`, TypeScript `5.8`) | Direct | Relay `data_plane` connection; probe for automatic recovery |
 
 A post-split SDK release is not supported in Attached mode. The public SDK no
@@ -64,7 +65,8 @@ Java `1.2.0` is the last Attached release; `1.3.0` moved the Conductor client
 to `dev.dbos:transact-enterprise`. Attached recovery is verified against schema
 114: after the active executor is killed, Relay marks it dead and a surviving
 executor recovers the workflow exactly once. Use the Attached cutover checks
-before moving a Java service.
+before moving a Java service. Java `1.4.0` reaches schema 130, but Java Direct
+mode is not claimed; see [Supported SDKs](supported-sdks.md).
 
 ## Attached cutover
 
@@ -97,10 +99,13 @@ Use this path for a post-split SDK at schema 142. If the application is at 123
 through 130 or an intermediate generation, take a snapshot first and upgrade the
 system database with the application's DBOS SDK's system schema migration
 command; applications at 123 through
-125 can also stay on the previous Relay release line during the transition.
-Direct mode uses the application's system database through the official MIT Go
-client. It does not use the connector and does not store the database URL in
-Relay.
+125 can also stay on the previous Relay release line during the transition. The
+application must first run an SDK release that contains the 142 migrations (Go
+`v1.11.0`, Python `3.8.0`, TypeScript `v5.8`); an older SDK cannot migrate to
+142. [Upgrading to schema generation 142](upgrading.md) gives the ordering
+across both databases. Direct mode uses the application's system database
+through the official MIT Go client. It does not use the connector and does not
+store the database URL in Relay.
 
 1. Add the application to `relay.yaml` and configure its database connection:
 
@@ -130,7 +135,7 @@ Relay.
 
    ```bash
    relay apply -f relay.yaml --database-url "$RELAY_DATABASE_URL"
-   export RELAY_CONFIG=/etc/relay/relay.yaml
+   export RELAY_CONFIG=relay.yaml
    relay serve
    ```
 
@@ -240,15 +245,16 @@ targets. A schema below 142 is refused by this release.
 Yes. The mode is chosen per application in `relay.yaml`, so Attached and Direct
 applications can share one Relay instance. Use one control plane per application
 during the cutoff. `hybrid` is also available as a per-application transition
-mode: it prefers a live executor and falls back to the database, and still needs
-a `data_plane` entry.
+mode: it prefers a live executor, uses the database first for fleet-wide
+aggregate queries, and falls back to the database otherwise; it still needs a
+`data_plane` entry.
 
 **Which operations need a live executor?**
 
 | Mode | Behaviour |
 | --- | --- |
 | Attached | All operations go through the executor connection. |
-| Hybrid | Executor first; database fallback for operations the database supports. |
+| Hybrid | Executor first, except fleet-wide aggregate queries (workflow and step aggregates), which use the database first; database fallback for operations the database supports. |
 | Direct | Database for workflow queries, steps, aggregates, cancel, resume, fork, rewind, delete, schedules, queues, application versions, recovery, enqueue, send, event lookup by key, metrics, and retention. Events, notifications, and streams listings, export, and import need an executor and return `503` without one. |
 
 **Is there a Kubernetes operator?**

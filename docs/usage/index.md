@@ -18,3 +18,4 @@ How to run and operate Relay.
 * [Database access](access.md) - least-privilege roles and credentials for Direct mode application databases
 * [Payload portability](portability.md) - stored serializers, external objects, and archiving boundaries
 * [Unsupported surfaces](unsupported.md) - missing routes, executor-only operations, and enterprise gaps
+* [Upgrading to schema generation 142](upgrading.md) - the operator journey for the application and Relay databases

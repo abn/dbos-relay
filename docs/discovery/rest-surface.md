@@ -8,25 +8,36 @@ status: draft
 
 # REST API surface and operation inventory
 
-Relay implements the DBOS Conductor v2 HTTP REST contract to provide drop-in
-compatibility for unmodified DBOS Transact applications and client tooling.
-This document inventories every operation defined by the vendored OpenAPI
-contract, records where the backing data lives (Relay Postgres store versus
-live dispatch to an executor over WebSockets), identifies OIDC-gated endpoints,
-documents naming and error constraints, and catalogues schema fields that Relay
-does not populate.
+Relay serves the DBOS Conductor v2 HTTP REST operations as a bounded
+compatibility layer for supported clients and existing tooling, alongside
+Relay's own extension routes ([ADR
+0016](../adr/0016-relay-owned-api-contract.md)). This document inventories every
+operation defined by the vendored OpenAPI document, records where the backing
+data lives (Relay control-plane store versus live dispatch to an executor over
+WebSockets), identifies OIDC-gated operations in the document, documents naming
+and error constraints, and catalogues schema fields that Relay does not
+populate. Relay's own API contract, including the frozen compatibility subset,
+its extensions, and its documented divergences, is in [Relay API
+contract](../design/relay-api-contract.md).
 
 ## Specification provenance
 
-The REST surface is defined by two OpenAPI documents vendored under `api/spec/`:
-* `openapi.json` (OpenAPI 3.1.0, SHA256: `61845a5cb182fd63bba7d431a4b296e0d35b667be4c2130845edb53a0e729312`)
-* `openapi-3.0.json` (OpenAPI 3.0.3, SHA256: `9310bfc55b15d285ed41114cf62b58b53c77f1a225780de0e7dfff74362fc167`)
+The REST surface is described by two OpenAPI documents vendored under
+`api/spec/`: `openapi.json` (OpenAPI 3.1.0) and `openapi-3.0.json` (OpenAPI
+3.0.3). The base fetch URLs, fetch date, acquisition record, and SHA256
+checksums are recorded in `api/spec/PROVENANCE.md`, which is the single source
+of truth for them; this page does not duplicate those values.
 
-Both documents were fetched on 2026-09-30 from `https://cloud.dbos.dev/conductor/v2/`.
-Both were served publicly over HTTPS with HTTP 200 OK without requiring authentication
-or click-through licensing. Detailed provenance
-and checksums are tracked in `api/spec/PROVENANCE.md` and the
-[provenance ledger](provenance.md).
+The documents derive from the publicly served Conductor v2 specification.
+Both endpoints responded with HTTP 200 OK to unauthenticated GET requests,
+with no click-through licensing, which makes them a permitted public source
+under the [clean-room rules](../contribution/clean-room.md). Relay may extend
+the vendored documents locally with Relay-owned schema fields and additions
+([ADR 0016](../adr/0016-relay-owned-api-contract.md); see also [ADR
+0010](../adr/0010-openapi-redistribution.md)). Check `api/spec/PROVENANCE.md`
+for the checksums that correspond to the current documents rather than relying
+on a copy here. The [provenance ledger](provenance.md) records the source
+register.
 
 ## Operation inventory
 
@@ -37,60 +48,75 @@ members, roles, and tokens.
 Per Relay architectural invariants and ADR 0004, Relay never executes direct raw
 SQL against an application's system database. Workflow, step, queue, and schedule
 data are fetched on demand from executors over the WebSocket connection hub, or
-via the official SDK client when an application has an explicitly configured data-plane
-connection (with live executors taking precedence). System metadata (applications,
-versions, API keys, alert rules, and executor registrations) is stored in Relay's
-own Postgres database.
+through the official SDK client when an application has an explicitly configured
+data-plane connection. In `direct` integration the database is tried first and a
+live executor serves only operations the database cannot. In `hybrid`
+integration the executor is preferred, with one exception: fleet-wide aggregate
+queries (`GetWorkflowAggregates`, `GetStepAggregates`) go to the database first
+so heavy analytical reads do not load worker executors
+(`internal/router/router.go` `Dispatch` and `isFleetAggregate`). `attached`
+ignores the database (see [Data-plane
+access](../architecture/dataplane.md)). System metadata (applications,
+versions, API keys, alert rules, and executor registrations) is stored in
+Relay's own control-plane database, PostgreSQL or embedded SQLite.
 
-| Method | Path | Operation ID | Storage Location | OIDC Required | Wire Message |
+The **Storage or dispatch** column uses these shorthands. `Relay store` is
+Relay's control-plane database. `Router` means Relay dispatches the request
+through the router: to a live executor in Attached mode, or to the
+Direct/Hybrid application database when a data-plane connection is registered
+and the operation has a database path. `Executor only` means the MIT Go client
+cannot serve the operation, so a live executor is required. The per-operation
+Direct behaviour is in [Direct mode](../usage/direct.md).
+
+| Method | Path | Operation ID | Storage or dispatch | OIDC Required | Wire Message |
 | --- | --- | --- | --- | --- | --- |
 | `GET` | `/v2/orgs/{orgName}` | `getOrg` | Relay store | Yes | N/A |
 | `PATCH` | `/v2/orgs/{orgName}` | `updateOrg` | Relay store | Yes | N/A |
 | `GET` | `/v2/orgs/{orgName}/apps` | `listApps` | Relay store | No | N/A |
 | `DELETE` | `/v2/orgs/{orgName}/apps/{appName}` | `deleteApp` | Relay store | No | N/A |
 | `GET` | `/v2/orgs/{orgName}/apps/{appName}` | `getApp` | Relay store | No | N/A |
-| `PATCH` | `/v2/orgs/{orgName}/apps/{appName}` | `updateApp` | Relay store | No | N/A |
+| `PATCH` | `/v2/orgs/{orgName}/apps/{appName}` | `updateApp` | Relay store; Router for retention | No | `RetentionRequest` (when retention fields are set) |
 | `PUT` | `/v2/orgs/{orgName}/apps/{appName}` | `registerApp` | Relay store | No | N/A |
 | `GET` | `/v2/orgs/{orgName}/apps/{appName}/alerting-rules` | `listAlertingRules` | Relay store | No | N/A |
 | `POST` | `/v2/orgs/{orgName}/apps/{appName}/alerting-rules` | `createAlertingRule` | Relay store | No | N/A |
 | `DELETE` | `/v2/orgs/{orgName}/apps/{appName}/alerting-rules/{ruleId}` | `deleteAlertingRule` | Relay store | No | N/A |
-| `GET` | `/v2/orgs/{orgName}/apps/{appName}/autoscale` | `getAutoscale` | Relay store (policy) + executor dispatch (`get_queue`, `list_queued_workflows`) | No | `ListQueuesRequest`, `ListWorkflowsRequest` |
-| `GET` | `/v2/orgs/{orgName}/apps/{appName}/autoscale/versions/{version}` | `getAutoscaleVersion` | Relay store (policy) + executor dispatch (`get_queue`, `list_queued_workflows`) | No | `ListQueuesRequest`, `ListWorkflowsRequest` |
+| `GET` | `/v2/orgs/{orgName}/apps/{appName}/autoscale` | `getAutoscale` | Relay store (policy) + Router (`GetQueueRequest`, `ListWorkflowsRequest`) | No | `GetQueueRequest`, `ListWorkflowsRequest` |
+| `GET` | `/v2/orgs/{orgName}/apps/{appName}/autoscale/versions/{version}` | `getAutoscaleVersion` | Relay store (policy) + Router (`GetQueueRequest`, `ListWorkflowsRequest`) | No | `GetQueueRequest`, `ListWorkflowsRequest` |
 | `DELETE` | `/v2/orgs/{orgName}/apps/{appName}/autoscaling-policy` | `deleteAutoscalingPolicy` | Relay store | No | N/A |
 | `GET` | `/v2/orgs/{orgName}/apps/{appName}/autoscaling-policy` | `getAutoscalingPolicy` | Relay store | No | N/A |
-| `PUT` | `/v2/orgs/{orgName}/apps/{appName}/autoscaling-policy` | `setAutoscalingPolicy` | Relay store, validated via executor dispatch (`get_queue`) | No | `GetQueueRequest` |
+| `PUT` | `/v2/orgs/{orgName}/apps/{appName}/autoscaling-policy` | `setAutoscalingPolicy` | Relay store, validated via Router (`GetQueueRequest`) | No | `GetQueueRequest` |
 | `GET` | `/v2/orgs/{orgName}/apps/{appName}/executors` | `listExecutors` | Relay store | No | N/A |
-| `GET` | `/v2/orgs/{orgName}/apps/{appName}/metrics` | `listMetrics` | Relay store | No | N/A |
-| `GET` | `/v2/orgs/{orgName}/apps/{appName}/queues` | `listQueues` | Executor dispatch | No | `ListQueuesRequest` |
-| `GET` | `/v2/orgs/{orgName}/apps/{appName}/queues/{queueName}` | `getQueue` | Executor dispatch | No | `GetQueueRequest` |
-| `GET` | `/v2/orgs/{orgName}/apps/{appName}/schedules` | `listSchedules` | Executor dispatch | No | `ListSchedulesRequest` |
-| `GET` | `/v2/orgs/{orgName}/apps/{appName}/schedules/{scheduleName}` | `getSchedule` | Executor dispatch | No | `GetScheduleRequest` |
-| `POST` | `/v2/orgs/{orgName}/apps/{appName}/schedules/{scheduleName}/backfill` | `backfillSchedule` | Executor dispatch | No | `BackfillScheduleRequest` |
-| `POST` | `/v2/orgs/{orgName}/apps/{appName}/schedules/{scheduleName}/pause` | `pauseSchedule` | Executor dispatch | No | `PauseScheduleRequest` |
-| `POST` | `/v2/orgs/{orgName}/apps/{appName}/schedules/{scheduleName}/resume` | `resumeSchedule` | Executor dispatch | No | `ResumeScheduleRequest` |
-| `POST` | `/v2/orgs/{orgName}/apps/{appName}/schedules/{scheduleName}/trigger` | `triggerSchedule` | Executor dispatch | No | `TriggerScheduleRequest` |
-| `POST` | `/v2/orgs/{orgName}/apps/{appName}/steps/aggregates` | `getStepAggregates` | Executor dispatch | No | `GetStepAggregatesRequest` |
-| `GET` | `/v2/orgs/{orgName}/apps/{appName}/versions` | `listAppVersions` | Relay store | No | N/A |
-| `PATCH` | `/v2/orgs/{orgName}/apps/{appName}/versions/latest` | `setLatestAppVersion` | Relay store | No | N/A |
-| `GET` | `/v2/orgs/{orgName}/apps/{appName}/workflows` | `listWorkflows` | Executor dispatch | No | `ListWorkflowsRequest` |
-| `POST` | `/v2/orgs/{orgName}/apps/{appName}/workflows/aggregates` | `getWorkflowAggregates` | Executor dispatch | No | `GetWorkflowAggregatesRequest` |
-| `POST` | `/v2/orgs/{orgName}/apps/{appName}/workflows/bulk-cancel` | `bulkCancelWorkflows` | Executor dispatch | No | `CancelWorkflowRequest` (bulk) |
-| `POST` | `/v2/orgs/{orgName}/apps/{appName}/workflows/bulk-delete` | `bulkDeleteWorkflows` | Executor dispatch | No | `DeleteWorkflowRequest` (bulk) |
-| `POST` | `/v2/orgs/{orgName}/apps/{appName}/workflows/bulk-fork-from-failure` | `bulkForkWorkflowsFromFailure` | Executor dispatch | No | `ForkFromFailureRequest` |
-| `POST` | `/v2/orgs/{orgName}/apps/{appName}/workflows/bulk-resume` | `bulkResumeWorkflows` | Executor dispatch | No | `ResumeWorkflowRequest` (bulk) |
-| `POST` | `/v2/orgs/{orgName}/apps/{appName}/workflows/import` | `importWorkflow` | Executor dispatch | No | `ImportWorkflowRequest` |
-| `POST` | `/v2/orgs/{orgName}/apps/{appName}/workflows/search` | `searchWorkflows` | Executor dispatch | No | `ListWorkflowsRequest` |
-| `DELETE` | `/v2/orgs/{orgName}/apps/{appName}/workflows/{workflowId}` | `deleteWorkflow` | Executor dispatch | No | `DeleteWorkflowRequest` |
-| `GET` | `/v2/orgs/{orgName}/apps/{appName}/workflows/{workflowId}` | `getWorkflow` | Executor dispatch | No | `GetWorkflowRequest` |
-| `POST` | `/v2/orgs/{orgName}/apps/{appName}/workflows/{workflowId}/cancel` | `cancelWorkflow` | Executor dispatch | No | `CancelWorkflowRequest` |
-| `GET` | `/v2/orgs/{orgName}/apps/{appName}/workflows/{workflowId}/events` | `listWorkflowEvents` | Executor dispatch | No | `GetWorkflowEventsRequest` |
-| `GET` | `/v2/orgs/{orgName}/apps/{appName}/workflows/{workflowId}/export` | `exportWorkflow` | Executor dispatch | No | `ExportWorkflowRequest` |
-| `POST` | `/v2/orgs/{orgName}/apps/{appName}/workflows/{workflowId}/fork` | `forkWorkflow` | Executor dispatch | No | `ForkWorkflowRequest` |
-| `GET` | `/v2/orgs/{orgName}/apps/{appName}/workflows/{workflowId}/notifications` | `listWorkflowNotifications` | Executor dispatch | No | `GetWorkflowNotificationsRequest` |
-| `POST` | `/v2/orgs/{orgName}/apps/{appName}/workflows/{workflowId}/resume` | `resumeWorkflow` | Executor dispatch | No | `ResumeWorkflowRequest` |
-| `POST` | `/v2/orgs/{orgName}/apps/{appName}/workflows/{workflowId}/rewind` | `rewindWorkflow` | Executor dispatch | No | `RewindWorkflowRequest` |
-| `GET` | `/v2/orgs/{orgName}/apps/{appName}/workflows/{workflowId}/steps` | `listWorkflowSteps` | Executor dispatch | No | `ListStepsRequest` |
-| `GET` | `/v2/orgs/{orgName}/apps/{appName}/workflows/{workflowId}/streams` | `listWorkflowStreams` | Executor dispatch | No | `GetWorkflowStreamsRequest` |
+| `GET` | `/v2/orgs/{orgName}/apps/{appName}/metrics` | `listMetrics` | Router (`GetMetricsRequest`) | No | `GetMetricsRequest` |
+| `GET` | `/v2/orgs/{orgName}/apps/{appName}/queues` | `listQueues` | Router | No | `ListQueuesRequest` |
+| `GET` | `/v2/orgs/{orgName}/apps/{appName}/queues/{queueName}` | `getQueue` | Router | No | `GetQueueRequest` |
+| `GET` | `/v2/orgs/{orgName}/apps/{appName}/schedules` | `listSchedules` | Router | No | `ListSchedulesRequest` |
+| `GET` | `/v2/orgs/{orgName}/apps/{appName}/schedules/{scheduleName}` | `getSchedule` | Router | No | `GetScheduleRequest` |
+| `POST` | `/v2/orgs/{orgName}/apps/{appName}/schedules/{scheduleName}/backfill` | `backfillSchedule` | Router | No | `BackfillScheduleRequest` |
+| `POST` | `/v2/orgs/{orgName}/apps/{appName}/schedules/{scheduleName}/pause` | `pauseSchedule` | Router | No | `PauseScheduleRequest` |
+| `POST` | `/v2/orgs/{orgName}/apps/{appName}/schedules/{scheduleName}/resume` | `resumeSchedule` | Router | No | `ResumeScheduleRequest` |
+| `POST` | `/v2/orgs/{orgName}/apps/{appName}/schedules/{scheduleName}/trigger` | `triggerSchedule` | Router | No | `TriggerScheduleRequest` |
+| `POST` | `/v2/orgs/{orgName}/apps/{appName}/steps/aggregates` | `getStepAggregates` | Router | No | `GetStepAggregatesRequest` |
+| `GET` | `/v2/orgs/{orgName}/apps/{appName}/versions` | `listAppVersions` | Router; Relay store fallback | No | `ListApplicationVersionsRequest` |
+| `PATCH` | `/v2/orgs/{orgName}/apps/{appName}/versions/latest` | `setLatestAppVersion` | Router + Relay store | No | `SetLatestApplicationVersionRequest` |
+| `GET` | `/v2/orgs/{orgName}/apps/{appName}/workflows` | `listWorkflows` | Router | No | `ListWorkflowsRequest` |
+| `POST` | `/v2/orgs/{orgName}/apps/{appName}/workflows/aggregates` | `getWorkflowAggregates` | Router | No | `GetWorkflowAggregatesRequest` |
+| `POST` | `/v2/orgs/{orgName}/apps/{appName}/workflows/bulk-cancel` | `bulkCancelWorkflows` | Router | No | `CancelWorkflowRequest` (bulk) |
+| `POST` | `/v2/orgs/{orgName}/apps/{appName}/workflows/bulk-delete` | `bulkDeleteWorkflows` | Router | No | `DeleteWorkflowRequest` (bulk) |
+| `POST` | `/v2/orgs/{orgName}/apps/{appName}/workflows/bulk-fork-from-failure` | `bulkForkWorkflowsFromFailure` | Executor only | No | `ForkFromFailureRequest` |
+| `POST` | `/v2/orgs/{orgName}/apps/{appName}/workflows/bulk-resume` | `bulkResumeWorkflows` | Router | No | `ResumeWorkflowRequest` (bulk) |
+| `POST` | `/v2/orgs/{orgName}/apps/{appName}/workflows/import` | `importWorkflow` | Executor only (403 in read-only Direct) | No | `ImportWorkflowRequest` |
+| `POST` | `/v2/orgs/{orgName}/apps/{appName}/workflows/search` | `searchWorkflows` | Router | No | `ListWorkflowsRequest` |
+| `DELETE` | `/v2/orgs/{orgName}/apps/{appName}/workflows/{workflowId}` | `deleteWorkflow` | Router | No | `DeleteWorkflowRequest` |
+| `GET` | `/v2/orgs/{orgName}/apps/{appName}/workflows/{workflowId}` | `getWorkflow` | Router | No | `GetWorkflowRequest` |
+| `POST` | `/v2/orgs/{orgName}/apps/{appName}/workflows/{workflowId}/cancel` | `cancelWorkflow` | Router | No | `CancelWorkflowRequest` |
+| `GET` | `/v2/orgs/{orgName}/apps/{appName}/workflows/{workflowId}/events` | `listWorkflowEvents` | Executor only | No | `GetWorkflowEventsRequest` |
+| `GET` | `/v2/orgs/{orgName}/apps/{appName}/workflows/{workflowId}/export` | `exportWorkflow` | Executor only | No | `ExportWorkflowRequest` |
+| `POST` | `/v2/orgs/{orgName}/apps/{appName}/workflows/{workflowId}/fork` | `forkWorkflow` | Router | No | `ForkWorkflowRequest` |
+| `GET` | `/v2/orgs/{orgName}/apps/{appName}/workflows/{workflowId}/notifications` | `listWorkflowNotifications` | Executor only | No | `GetWorkflowNotificationsRequest` |
+| `POST` | `/v2/orgs/{orgName}/apps/{appName}/workflows/{workflowId}/resume` | `resumeWorkflow` | Router | No | `ResumeWorkflowRequest` |
+| `POST` | `/v2/orgs/{orgName}/apps/{appName}/workflows/{workflowId}/rewind` | `rewindWorkflow` | Router | No | `RewindWorkflowRequest` |
+| `GET` | `/v2/orgs/{orgName}/apps/{appName}/workflows/{workflowId}/steps` | `listWorkflowSteps` | Router | No | `ListStepsRequest` |
+| `GET` | `/v2/orgs/{orgName}/apps/{appName}/workflows/{workflowId}/streams` | `listWorkflowStreams` | Executor only | No | `GetWorkflowStreamsRequest` |
 | `GET` | `/v2/orgs/{orgName}/audit-logs` | `listAuditLogs` | Relay store | Yes | N/A |
 | `GET` | `/v2/orgs/{orgName}/domain-claims` | `listDomainClaims` | Relay store | Yes | N/A |
 | `POST` | `/v2/orgs/{orgName}/domain-claims` | `requestDomainClaim` | Relay store | Yes | N/A |
@@ -111,6 +137,16 @@ own Postgres database.
 | `POST` | `/v2/users` | `registerUser` | Relay store | Yes | N/A |
 | `GET` | `/v2/users/me` | `getCurrentUser` | Relay store | Yes | N/A |
 
+Relay serves additional routes of its own that are not operations in the
+vendored document: workflow enqueue, workflow send, and keyed workflow event
+lookup on the Direct and Hybrid data plane, plus operational routes for the
+organisation listing, the needs-attention summary, lifecycle event streams over
+server-sent events, and the Prometheus `/v1/metrics` endpoint. The three
+workflow extensions are described in [Relay API
+contract](../design/relay-api-contract.md#relay-extensions) and [Direct
+mode](../usage/direct.md). They are absent from the table above because it
+inventories the vendored document, not Relay's whole API.
+
 ## Schema and parameter constraints
 
 The OpenAPI document defines strict validation patterns and formats across
@@ -127,7 +163,7 @@ common identifiers and error models.
 
 2. **Application name (`appName`)**:
    * Minimum length: 3
-   * Maximum length: 256 characters (raised from 30 in the 2026-09-30 contract;
+   * Maximum length: 256 characters (raised from 30 in the vendored contract;
      Relay validates and stores names up to 256 characters).
    * Character pattern: `^[a-z0-9-_]+$`
    * Combined regular expression: `^[a-z0-9-_]{3,256}$` at the API layer
@@ -185,11 +221,14 @@ The specification includes 16 operations tagged with `x-dbos-requires-oauth: tru
   `DELETE /v2/orgs/{orgName}/domain-claims/{domain}`
 * Audit logging: `GET /v2/orgs/{orgName}/audit-logs`
 
-In self-hosted no-auth mode (Tier 1 through Tier 6), these routes respond with
-HTTP 404 Problem Details rather than 403 Forbidden, conforming to upstream
-client expectations when running without an identity provider.
+In self-hosted deployments where authentication is not configured, these
+routes respond with HTTP 404 Problem Details rather than 403 Forbidden, with the
+detail `Endpoint requires OAuth and is not available in no-auth mode`. The
+compatibility tiers are milestone gates, not runtime modes; see
+[Compatibility tiers](../design/compatibility-tiers.md) and the
+[Relay API contract](../design/relay-api-contract.md).
 
-## Schemas Relay does not populate
+## Schema fields and divergence notes
 
 Several schemas in the vendored specification represent DBOS Cloud proprietary
 managed infrastructure (such as managed RDS, managed VMs, and cloud domain routing)
@@ -206,9 +245,10 @@ or are deferred to later compatibility tiers:
 2. **Autoscaling policies and recommendations (`AutoscalePolicy`, `QueueAutoscale`, `RolloutPolicy`)**:
    * `QueueAutoscale` computes recommended replica counts for external scalers (KEDA).
    * Implemented per [ADR 0012](../adr/0012-autoscaling-policy-support.md):
-     policies are stored per application in Relay's database, validated
-     against a running executor on write, and recommendations are computed
-     from executor-reported queue definitions and backlog counts.
+     policies are stored per application in Relay's database, the named queue
+     is validated on write through the router (a live executor, or the
+     Direct/Hybrid application database), and recommendations are computed
+     from the queue definition and backlog counts the router returns.
    * Relay returns 404 Problem Details when reading autoscale recommendations or policies for an application with no stored policy.
 
 3. **Domain claims (`DomainClaim`)**:
@@ -234,7 +274,7 @@ or are deferred to later compatibility tiers:
      See [the protocol reference](../protocol/executor-ws.md).
 
 7. **Autoscaling queue partition restriction**:
-   * The 2026-09-30 contract dropped "not be partitioned" from the
+   * The vendored contract dropped "not be partitioned" from the
      `AutoscalePolicy.queue` description and added per-partition limits
      to `Queue`. Relay accepted partitioned queues on 2026-12-15, sizing
      them by queue-wide concurrency parameters and ignoring per-partition
@@ -242,8 +282,8 @@ or are deferred to later compatibility tiers:
      ([upstream autoscaling docs](https://docs.dbos.dev/production/autoscaling),
      confirmed 2026-12-15). The divergence is resolved.
 
-9. **Application name length**: Resolved. Relay's `validateAppName` now
-    enforces 3 to 256 characters, matching the 2026-09-30 contract. The
+8. **Application name length**: Resolved. Relay's `validateAppName` now
+    enforces 3 to 256 characters, matching the vendored contract. The
     PostgreSQL check constraint was widened to a character-set and length
     check (`name ~ '^[a-z0-9\-_]+$' AND char_length(name) BETWEEN 3 AND 256`)
     and the SQLite constraint to `length(name) <= 256` via migration 0010.
@@ -251,3 +291,7 @@ or are deferred to later compatibility tiers:
     any application name exceeds 255 characters, leaving the schema clean at
     version 10 with rows intact. The declarative validator already accepted
     3-256.
+
+The contract-level view of Relay's documented divergences, including the
+Direct schema guard and the archive opt-in, is in [Relay API
+contract](../design/relay-api-contract.md#documented-divergences).

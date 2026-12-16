@@ -69,7 +69,9 @@ upgrade path. An application whose SDK still contains the public connector can
 also use Attached mode; the refused data plane makes HTTP operations unavailable
 rather than returning a schema-guard conflict. Relay fails Direct mutations
 closed with HTTP 409 Conflict only when an initialized client's schema is newer
-than 142 or its version cannot be confirmed; reads remain available.
+than 142 or its version cannot be confirmed; reads remain available. The
+end-to-end upgrade procedure is in [Upgrading to schema generation
+142](upgrading.md).
 
 Java follows a separate path. Direct mode does not claim Java, and `1.2.0` at
 schema 114 remains the Attached ceiling.

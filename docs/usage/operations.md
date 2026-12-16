@@ -18,7 +18,9 @@ and schema rollback strategies in Relay deployments.
 This release moves the Direct engine to the current DBOS schema generation.
 Relay now uses Go SDK `v1.11.0`, which requires application schema 142. Python
 `3.8.0` and TypeScript `v5.8` are the same generation. Direct mode is built and
-tested for 142; it does not maintain a runtime for every earlier generation.
+tested for 142; it does not maintain a runtime for every earlier generation. The
+end-to-end operator journey, covering both databases, verification, and
+rollback, is in [Upgrading to schema generation 142](upgrading.md).
 
 **Who is affected**
 
@@ -40,7 +42,16 @@ tested for 142; it does not maintain a runtime for every earlier generation.
   entry. Their executor protocol path and application configuration are unchanged.
 - Deployments that do not use `data_plane`.
 
+The application must run an SDK release that contains the migrations to 142
+(Go `v1.11.0`, Python `3.8.0`, or TypeScript `v5.8`) before its system schema
+migration command can reach 142. Java `1.4.0` is at schema 130, but Java Direct
+mode is not claimed; see [Supported SDKs](supported-sdks.md).
+
 **Upgrade steps**
+
+Relay's control-plane metadata is separate from Conductor's. API keys, roles,
+alert rules, and audit history are Relay-owned and are not imported; recreate
+what the deployment needs. See [Migrating from Conductor](from-conductor.md).
 
 1. Snapshot the Relay control-plane database and every application system
    database that Relay will read.
@@ -70,7 +81,9 @@ tested for 142; it does not maintain a runtime for every earlier generation.
    - For an application at schema 142, choose `integration: direct` or
      `integration: hybrid` and set `mode: read` first. Switch to
      `mode: read-write` only when the operator needs lifecycle mutations,
-     schedule changes, or recovery.
+     schedule changes, or recovery. `mode` gates the database connection; in
+     `hybrid`, a live executor can still serve mutations while the entry is
+     read-only.
    - For an application at 123 through 125 that stays on the previous line, do
      not move the entry to this release.
    - Use `connection_string_from` or an environment expansion for the
