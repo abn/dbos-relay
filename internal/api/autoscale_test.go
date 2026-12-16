@@ -125,7 +125,15 @@ func newAutoscaleFixture() *autoscaleFixture {
 }
 
 func queuedRow(version string, i int) protocol.ListWorkflowsResponseBody {
-	return protocol.ListWorkflowsResponseBody{WorkflowUUID: fmt.Sprintf("wf-%s-%d", version, i), ApplicationVersion: &version}
+	return queuedRowStatus(version, i, "ENQUEUED")
+}
+
+func queuedRowStatus(version string, i int, status string) protocol.ListWorkflowsResponseBody {
+	return protocol.ListWorkflowsResponseBody{
+		WorkflowUUID:       fmt.Sprintf("wf-%s-%d", version, i),
+		Status:             &status,
+		ApplicationVersion: &version,
+	}
 }
 
 func TestAutoscalingPolicyLifecycle(t *testing.T) {
@@ -672,6 +680,138 @@ func TestAutoscaleRecommendations(t *testing.T) {
 		}
 		if recs[0].QueueDepth != 2 {
 			t.Errorf("depth = %d, want 2 (not double-counted)", recs[0].QueueDepth)
+		}
+	})
+
+	t.Run("backlog counts only ENQUEUED and PENDING", func(t *testing.T) {
+		f := newAutoscaleFixture()
+		missing := queuedRowStatus("v2", 5, "ENQUEUED")
+		missing.Status = nil
+		f.queued = []protocol.ListWorkflowsResponseBody{
+			queuedRowStatus("v2", 0, "ENQUEUED"),
+			queuedRowStatus("v2", 1, "PENDING"),
+			queuedRowStatus("v2", 2, "SUSPENDED"),
+			queuedRowStatus("v2", 3, "DELAYED"),
+			queuedRowStatus("v2", 4, "SUCCESS"),
+			missing,
+		}
+		f.policy = &storegen.AutoscalingPolicy{ApplicationID: f.appID, Queue: "orders"}
+		srv := api.NewServer(f.router(), f.store(), nil)
+
+		resp, err := srv.GetAutoscale(context.Background(), gen.GetAutoscaleRequestObject{OrgName: "acme", AppName: "shop"})
+		if err != nil {
+			t.Fatalf("error: %v", err)
+		}
+		recs, ok := resp.(gen.GetAutoscale200JSONResponse)
+		if !ok || len(recs) != 1 {
+			t.Fatalf("expected one latest recommendation, got %+v", resp)
+		}
+		if recs[0].QueueDepth != 2 || recs[0].DesiredExecutors != 1 {
+			t.Errorf("want depth 2 desired 1 from runnable rows only, got %+v", recs[0])
+		}
+	})
+
+	t.Run("old version with only suspended or delayed work is omitted", func(t *testing.T) {
+		f := newAutoscaleFixture()
+		f.queued = []protocol.ListWorkflowsResponseBody{
+			queuedRowStatus("v1", 0, "SUSPENDED"),
+			queuedRowStatus("v1", 1, "DELAYED"),
+		}
+		maxOld := int64(5)
+		f.policy = &storegen.AutoscalingPolicy{ApplicationID: f.appID, Queue: "orders", MaxOldVersions: &maxOld}
+		srv := api.NewServer(f.router(), f.store(), nil)
+
+		resp, err := srv.GetAutoscale(context.Background(), gen.GetAutoscaleRequestObject{OrgName: "acme", AppName: "shop"})
+		if err != nil {
+			t.Fatalf("error: %v", err)
+		}
+		recs, ok := resp.(gen.GetAutoscale200JSONResponse)
+		if !ok || len(recs) != 1 {
+			t.Fatalf("expected the old version to be omitted, got %+v", resp)
+		}
+		if !recs[0].IsLatest || recs[0].ApplicationVersion != "v2" || recs[0].DesiredExecutors != 1 {
+			t.Errorf("latest keeps its minimum of one, got %+v", recs[0])
+		}
+	})
+
+	t.Run("both listings apply the same status filter", func(t *testing.T) {
+		f := newAutoscaleFixture()
+		// The queue-only listing reports delayed and suspended work,
+		// while the explicit PENDING listing reports the same workflow
+		// as runnable. Both listings also carry non-runnable rows,
+		// including an unknown status, so the filter is exercised on
+		// each path. Filtering before deduplication counts the shared
+		// workflow once; deduplicating first would let the suspended
+		// row hide it.
+		queueRows := []protocol.ListWorkflowsResponseBody{
+			queuedRowStatus("v2", 0, "ENQUEUED"),
+			{WorkflowUUID: "wf-shared", Status: ptr("SUSPENDED"), ApplicationVersion: ptr("v1")},
+			queuedRowStatus("v1", 1, "DELAYED"),
+		}
+		pendingRows := []protocol.ListWorkflowsResponseBody{
+			{WorkflowUUID: "wf-shared", Status: ptr("PENDING"), ApplicationVersion: ptr("v1")},
+			queuedRowStatus("v1", 2, "SUSPENDED"),
+			queuedRowStatus("v1", 3, "DELAYED"),
+			queuedRowStatus("v1", 4, "FUTURE_STATE"),
+			queuedRowStatus("v2", 2, "PENDING"),
+		}
+		pendingQueried := false
+		r := &mockWorkflowRouter{
+			dispatchFunc: func(_ context.Context, _, _ string, msg protocol.Message) (protocol.Message, error) {
+				switch req := msg.(type) {
+				case *protocol.GetQueueRequest:
+					q := f.queue
+					return &protocol.GetQueueResponse{
+						Envelope: protocol.Envelope{Type: protocol.MessageTypeGetQueue, RequestID: req.RequestID},
+						Output:   &q,
+					}, nil
+				case *protocol.ListWorkflowsRequest:
+					out := queueRows
+					if len(req.Body.Status) > 0 {
+						pendingQueried = true
+						out = pendingRows
+					}
+					if req.Body.Offset != nil && *req.Body.Offset > 0 {
+						out = nil
+					}
+					return &protocol.ListWorkflowsResponse{
+						Envelope: protocol.Envelope{Type: protocol.MessageTypeListQueuedWorkflows, RequestID: req.GetRequestID()},
+						Output:   out,
+					}, nil
+				default:
+					return nil, errors.New("unexpected message")
+				}
+			},
+		}
+		maxOld := int64(5)
+		f.policy = &storegen.AutoscalingPolicy{ApplicationID: f.appID, Queue: "orders", MaxOldVersions: &maxOld}
+		srv := api.NewServer(r, f.store(), nil)
+
+		resp, err := srv.GetAutoscale(context.Background(), gen.GetAutoscaleRequestObject{OrgName: "acme", AppName: "shop"})
+		if err != nil {
+			t.Fatalf("error: %v", err)
+		}
+		if !pendingQueried {
+			t.Fatal("explicit PENDING listing was not queried")
+		}
+		recs, ok := resp.(gen.GetAutoscale200JSONResponse)
+		if !ok || len(recs) != 2 {
+			t.Fatalf("expected latest and old recommendations, got %+v", resp)
+		}
+		byVersion := map[string]gen.QueueAutoscale{}
+		for _, rec := range recs {
+			byVersion[rec.ApplicationVersion] = rec
+		}
+		if got := byVersion["v2"].QueueDepth; got != 2 {
+			t.Errorf("v2 depth = %d, want 2 (ENQUEUED + PENDING)", got)
+		}
+		if got := byVersion["v1"].QueueDepth; got != 1 {
+			t.Errorf("v1 depth = %d, want 1 (DELAYED excluded, shared row counted once as PENDING)", got)
+		}
+		// Filtering is read-only: the suspended row keeps the status
+		// the executor reported, so it stays parked for a later wake.
+		if queueRows[1].Status == nil || *queueRows[1].Status != "SUSPENDED" {
+			t.Errorf("suspended row mutated: %+v", queueRows[1])
 		}
 	})
 }

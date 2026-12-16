@@ -82,14 +82,36 @@ counted per application version from executor-reported listings:
 desiredExecutors = ceil(queueDepth / workerConcurrency)
 ```
 
+Only runnable work counts. A queue-only listing also reports `DELAYED`
+and `SUSPENDED` workflows, and both are excluded from `queueDepth`:
+`DELAYED` work waits for its delay to expire, and a `SUSPENDED` workflow
+is parked in the database by a suspended `Recv` or `Sleep`, until a
+`Send` or its timer re-enqueues it (Go SDK v1.11.0, `dbos/aliases.go`,
+commit `a3d4f8cbcf05`). A row with a missing or unknown status is not
+counted either. This matches the public autoscaling docs, which define
+`queueDepth` as the `ENQUEUED` and `PENDING` backlog
+([upstream autoscaling docs](https://docs.dbos.dev/production/autoscaling),
+confirmed 2026-12-16), and the Conductor v0.22.0 release note that
+"autoscaling no longer keeps an old application version's executors
+running for its suspended workflows"
+([Conductor release notes](https://docs.dbos.dev/conductor/self-hosting/release-notes#v0220),
+confirmed 2026-12-16).
+
+An old version whose only remaining work is suspended or delayed
+therefore recommends zero executors and can scale to zero. That is not a
+signal that its deployment can be retired: suspended or delayed work may
+become runnable later and needs an executor of its original application
+version. Retiring the deployment requires a separately documented
+mechanism to reassign, upgrade, or drain that work.
+
 A queue-level concurrency limit additionally caps the recommendation at
 `ceil(concurrency / workerConcurrency)`. Partitioned queues are sized
 by these same queue-wide parameters; per-partition limits are not
 considered, as documented in the public Conductor autoscaling docs
 ([upstream autoscaling docs](https://docs.dbos.dev/production/autoscaling),
 confirmed 2026-12-15). The latest version is always
-reported with at least one executor; an old version with no remaining
-work is omitted, which signals that its deployment can be deleted.
+reported with at least one executor; an old version with no runnable
+work is omitted and sized to zero, not marked for retirement.
 `maxExecutorsForOldApplicationVersions` caps every old version, and at
 most `maxOldApplicationVersions` old versions are listed (default 0:
 latest only). Old versions are ordered most recently connected first.

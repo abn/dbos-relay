@@ -958,11 +958,13 @@ func TestConformance_AutoscalingSuccessPath(t *testing.T) {
 	// recommendation is ceil(9/4) = 3 executors.
 	workerConc := 4
 	version := "v2"
+	status := "ENQUEUED"
 	var queued []protocol.ListWorkflowsResponseBody
 	for i := 0; i < 9; i++ {
 		v := version
 		queued = append(queued, protocol.ListWorkflowsResponseBody{
 			WorkflowUUID:       fmt.Sprintf("wf-queued-%d", i),
+			Status:             &status,
 			ApplicationVersion: &v,
 		})
 	}
