@@ -68,7 +68,7 @@ Flags:
 | `manifest.load` | The declarative manifest parses and validates. |
 | `data-plane.manifest[app]` | The application is declared and provisioned, and its connection resolves. |
 | `data-plane.connectivity[app]` | The official MIT Go client can connect to the application system database without migrating it. |
-| `direct.schema[app]` | The application system database is inside the Direct mode schema window 123 through 125. A schema above 125 triggers a warning; mutations fail closed until the window is expanded. The schema version is captured at client initialization; a Relay restart is required after an application schema migration. |
+| `direct.schema[app]` | The application system database is at the current Direct schema generation (142). A below-floor database fails with the detected and required versions; the remedy is to use Attached mode or migrate the application system database with its SDK. When the client cannot report the exact version, the check warns that it could not be confirmed instead of naming one. A schema above 142 warns; mutations fail closed until Relay supports it. The version is captured at client initialization; restart Relay after an application schema migration. |
 | `data-plane.read[app]` | A bounded workflow read succeeds through the SDK client. |
 | `data-plane.write[app]` | Read-write permission is either not required or reported as skipped because no non-destructive write probe exists. |
 | `schedules[app]` | Schedule names are unique and schedule ownership matches the application. |
@@ -103,8 +103,18 @@ Fix failures in this order:
 
 1. Control-plane connectivity and migration state.
 2. Manifest application and data-plane registration preconditions.
-3. Application system database connectivity, schema window, and read access.
+3. Application system database connectivity, schema generation, and read access.
 4. Probe secret, endpoint, and identity.
+
+For a `direct.schema` failure, confirm the application's schema with its SDK,
+take a snapshot, and upgrade the application system database with the
+application's DBOS SDK's system schema migration command. Relay never migrates
+the application database. Doctor's
+remedy names Attached mode or an SDK migration. For a post-split application at
+schema 123 through 125 that cannot upgrade yet, the previous Relay release line
+is the transition path: it remains the legacy path for at least six months
+after this release, with the sunset date in the release notes, and receives
+fixes, not features.
 
 ## Safety boundaries
 
@@ -115,7 +125,9 @@ Doctor follows the same data-plane rules as Relay itself:
 - An application system database is reached only through the official MIT Go
   client. Doctor never issues raw SQL against `dbos.*` tables.
 - The SDK client is created with migrations skipped, so doctor never creates or
-  changes an application schema.
+  changes an application schema, and Relay adds no Relay-owned objects to the
+  application database. Removing Relay leaves the DBOS application database
+  valid and Conductor-compatible.
 - The probe endpoint check is a `GET /healthz`. Doctor does not post a
   heartbeat, register an executor, or start a grace period.
 - Connection strings and secret values are redacted from every reported error.
@@ -147,5 +159,5 @@ must not handle. They appear as `SKIP` or `WARN` with an explicit reason:
 - [Operations and migrations](operations.md) for migration and rollback
   procedures.
 - [Direct mode](direct.md) for application database and probe setup.
-- [Supported SDKs](supported-sdks.md) for the Direct mode schema window.
+- [Supported SDKs](supported-sdks.md) for the Direct mode schema generation.
 - [Declarative operations](declarative.md) for the manifest format.

@@ -35,21 +35,32 @@ Direct database access is governed by strict architectural boundaries:
   mutations, schedule changes, and recovery are rejected unless the operator
   explicitly opts in to `read-write` mode.
 * **Schema safety and migration immunity**: The SDK client constructor
-  (`dbos.NewClient`) hardcodes `SkipMigrations: true`, guaranteeing Relay never
+  (`dbos.NewClient`) sets `SkipMigrations: true`, guaranteeing Relay never
   executes migrations against customer application databases. When establishing
   connections, it verifies the schema. A database newer than the pinned client
   expects is tolerated. An older database is refused with an unmigrated-database
-  error, leaving the schema untouched.
-* **Schema window**: Direct mode v1 pins Go SDK `v1.7.0`, which requires schema
-  123 and tolerates newer. The supported window is schema 123 through 125,
-  covering the first post-split releases (Go `v1.7.0`, Python `3.3.0`,
-  TypeScript `5.3.0`) and the current releases (Go `v1.8.0`, Python `3.4.0`,
-  TypeScript `5.4.0`). A schema below 123 is refused; use Attached mode.
-  Schemas newer than 125 (126 and above) are tolerated for reads but Direct
-  mutations fail closed with HTTP 409 Conflict on HTTP routes until the window
-  is expanded. Liveness recovery also fails closed for unsupported schemas and
-  does not fall back to executor recovery. Java `1.2.0` is the Attached ceiling
-  at schema 114; later Java releases are post-split and unsupported.
+  error, leaving the schema untouched. Relay adds no Relay-owned tables,
+  columns, indexes, triggers, functions, or configuration to the application
+  database; removing Relay leaves the DBOS schema and state valid and
+  Conductor-compatible.
+* **Schema generation**: Direct mode uses the current DBOS schema generation.
+  This release pins Go SDK `v1.11.0`, which requires schema 142. Python `3.8.0`
+  and TypeScript `v5.8` are the same generation. Schema 142 is the primary and
+  tested engine. Applications at schema 123 through 125 stay on the previous
+  Relay release line during a bounded transition while they upgrade their
+  application schema; schema 130 and intermediate generations are migration
+  targets. A schema below 142 is refused at client initialization with a
+  diagnostic naming the detected and required versions; the data plane is then
+  unavailable, so HTTP routes take the unavailable path (503) rather than the
+  409 schema guard. The previous Relay release line for 123 through 125 remains
+  the legacy path for at least six months after this release ships; the sunset
+  date is in the release notes, and it receives fixes, not features. Schemas
+  newer than 142 are tolerated for reads, but Direct mutations fail closed with
+  HTTP 409 Conflict on HTTP routes until the generation is supported; the guard
+  also covers a generation whose version cannot be confirmed. Liveness recovery
+  also fails closed for unsupported schemas and does not fall back to executor
+  recovery. Java `1.2.0` is the Attached ceiling at schema 114; later Java
+  releases are post-split, and Java Direct mode is a separate future decision.
 * **Supported operations**: workflow queries, steps, aggregates, cancel, resume,
   fork, rewind, delete, schedules, queues, application versions, and recovery.
   Workflow event, notification, and stream listings, export and import, metrics
@@ -124,13 +135,15 @@ executor or applied directly through the SDK client in Direct mode.
 
 ### Cancellation semantics
 
-WebSocket cancellation requests and Direct mode cancellation calls apply the exact same database update. The abridged SQL below illustrates the status transition (source: `https://github.com/dbos-inc/dbos-transact-golang` v1.7.0 commit `339705771d7e198c5bac9e213903820c0575e6c1`, `dbos/internal/sysdb/system_database.go` `CancelWorkflows`):
+WebSocket cancellation requests and Direct mode cancellation calls apply the exact same database update. The abridged SQL below illustrates the status transition (source: `https://github.com/dbos-inc/dbos-transact-golang` v1.11.0 commit `a3d4f8cbcf057b0bc3171aa51539725c8bdc0583`, `dbos/internal/sysdb/system_database.go` `CancelWorkflows`):
 
 ```sql
--- Abridged illustration (source: dbos/internal/sysdb/system_database.go, v1.7.0)
+-- Abridged illustration (source: dbos/internal/sysdb/system_database.go, v1.11.0)
 UPDATE dbos.workflow_status
-SET status = 'CANCELLED'
-WHERE workflow_uuid = $1
+SET status = 'CANCELLED', updated_at = ..., completed_at = ...,
+    started_at_epoch_ms = NULL, deduplication_id = NULL, owner_xid = NULL,
+    suspend_key = NULL
+WHERE workflow_uuid = ANY($2)
   AND status NOT IN ('SUCCESS', 'ERROR', 'CANCELLED');
 ```
 
@@ -148,17 +161,18 @@ and safety guarantees as live WebSocket cancellations.
 
 ### Resume semantics
 
-WebSocket resume requests and Direct mode resume calls transition workflows back into the queue table. The abridged SQL below illustrates the transition (source: `https://github.com/dbos-inc/dbos-transact-golang` v1.7.0 commit `339705771d7e198c5bac9e213903820c0575e6c1`, `dbos/internal/sysdb/system_database.go` `ResumeWorkflows`):
+WebSocket resume requests and Direct mode resume calls transition workflows back into the queue table. The abridged SQL below illustrates the transition (source: `https://github.com/dbos-inc/dbos-transact-golang` v1.11.0 commit `a3d4f8cbcf057b0bc3171aa51539725c8bdc0583`, `dbos/internal/sysdb/system_database.go` `ResumeWorkflows`):
 
 ```sql
--- Abridged illustration (source: dbos/internal/sysdb/system_database.go, v1.7.0)
+-- Abridged illustration (source: dbos/internal/sysdb/system_database.go, v1.11.0)
 UPDATE dbos.workflow_status
 SET status = 'ENQUEUED',
-    queue_name = '_dbos_internal_queue',
+    queue_name = COALESCE(NULLIF(queue_name, ''), '_dbos_internal_queue'),
     recovery_attempts = 0,
-    started_at_epoch_ms = NULL,
-    completed_at = NULL
-WHERE workflow_uuid = $1
+    workflow_deadline_epoch_ms = NULL, deduplication_id = NULL,
+    owner_xid = NULL, suspend_key = NULL,
+    started_at_epoch_ms = NULL, updated_at = ..., completed_at = NULL
+WHERE workflow_uuid = ANY($4)
   AND status NOT IN ('SUCCESS', 'ERROR');
 ```
 
@@ -171,7 +185,7 @@ WebSocket fork requests (`fork_workflow`) and Direct mode fork mutations apply i
 
 ### Fork filtering
 
-The `is_fork` filter is applied by the executor on the wire and by the Go client in Direct mode. Upstream added the filter in Go SDK v1.6.0 (source: `https://github.com/dbos-inc/dbos-transact-golang` commit `de29e534d9bd788e85f77dd3dce63b20571b8f1b`) and in Java 1.2.0 (source: `https://github.com/dbos-inc/dbos-transact-java` commit `0f4fe187b20bd6f5f735d8f99d810aeb90b8314d`). The Direct client pins Go SDK v1.7.0, which supports `WithFilterIsFork`, so the filter is applied consistently on both paths.
+The `is_fork` filter is applied by the executor on the wire and by the Go client in Direct mode. Upstream added the filter in Go SDK v1.6.0 (source: `https://github.com/dbos-inc/dbos-transact-golang` commit `de29e534d9bd788e85f77dd3dce63b20571b8f1b`) and in Java 1.2.0 (source: `https://github.com/dbos-inc/dbos-transact-java` commit `0f4fe187b20bd6f5f735d8f99d810aeb90b8314d`). The Direct client pins Go SDK v1.11.0, which supports `WithFilterIsFork`, so the filter is applied consistently on both paths.
 
 ### Durable sleep and message receive during cancellation
 

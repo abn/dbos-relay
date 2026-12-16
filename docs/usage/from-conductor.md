@@ -14,9 +14,14 @@ from Conductor does not copy workflow state. The application keeps its own
 database and its code; you change the control plane it reports to, or connect
 Relay to the database directly.
 
-Direct mode is stable for schema 123 through 125. Attached mode remains
-supported within its SDK window. This guide covers both cutover paths. Read
-[Supported SDKs](supported-sdks.md) and [Direct mode](direct.md) before you
+Direct mode is built for the current schema generation, 142. Applications at
+schema 123 through 125 stay on the previous Relay release line during a bounded
+transition while they upgrade their application schema; that line remains the
+legacy path for at least six months after this release ships, with the sunset
+date in the release notes, and receives fixes, not features. Schema 130 and
+intermediate generations are migration targets on the same path. Attached mode
+remains supported within its SDK window. This guide covers both cutover paths.
+Read [Supported SDKs](supported-sdks.md) and [Direct mode](direct.md) before you
 start.
 
 ## Before you start
@@ -44,15 +49,16 @@ The SDK version and the application's system database schema decide the path.
 | Python `3.2.0` and below | Attached | Conductor URL and key |
 | TypeScript `5.2.11` and below | Attached | Conductor URL and key |
 | Java `1.2.0` and below | Attached | Conductor URL and key |
-| Go `v1.7.0` or `v1.8.0`, schema 123 through 125 | Direct | Relay `data_plane` connection; probe for automatic recovery |
-| Python `3.3.0` or `3.4.0`, schema 123 through 125 | Direct | Relay `data_plane` connection; probe for automatic recovery |
-| TypeScript `5.3.0` or `5.4.0`, schema 123 through 125 | Direct | Relay `data_plane` connection; probe for automatic recovery |
+| Schema 123 through 125 | Direct on the previous Relay release line | Relay `data_plane` connection on that line; probe for automatic recovery |
+| Schema 130 or an intermediate generation | Upgrade to schema 142 first | Run the application's DBOS SDK system schema migration command, then use this release |
+| Schema 142 (Go `v1.11.0`, Python `3.8.0`, TypeScript `5.8`) | Direct | Relay `data_plane` connection; probe for automatic recovery |
 
 A post-split SDK release is not supported in Attached mode. The public SDK no
 longer contains the connector, and Relay does not test a proprietary connector.
-A schema below 123 is not supported in Direct mode; use Attached mode if the
-SDK still contains the public connector. No post-split release below the schema
-floor exists today.
+This release's Direct engine requires schema 142: a lower schema is refused
+with a diagnostic, and the application either upgrades through its SDK or, for
+123 through 125, stays on the previous Relay release line. Use Attached mode
+for an application below 123 whose SDK still contains the public connector.
 
 Java `1.2.0` is the last Attached release; `1.3.0` moved the Conductor client
 to `dev.dbos:transact-enterprise`. Attached recovery is verified against schema
@@ -87,9 +93,14 @@ its SDK.
 
 ## Direct cutover
 
-Use this path for a post-split SDK at schema 123 through 125. Direct mode uses
-the application's system database through the official MIT Go client. It does
-not use the connector and does not store the database URL in Relay.
+Use this path for a post-split SDK at schema 142. If the application is at 123
+through 130 or an intermediate generation, take a snapshot first and upgrade the
+system database with the application's DBOS SDK's system schema migration
+command; applications at 123 through
+125 can also stay on the previous Relay release line during the transition.
+Direct mode uses the application's system database through the official MIT Go
+client. It does not use the connector and does not store the database URL in
+Relay.
 
 1. Add the application to `relay.yaml` and configure its database connection:
 
@@ -129,9 +140,9 @@ not use the connector and does not store the database URL in Relay.
    check the server log for `failed eager data-plane client initialization` or
    `failed lazy data-plane client initialization`; Relay keeps the application
    configured and retries after a short backoff. The client refuses a database
-   below the supported window. Relay does not run migrations or arbitrary SQL
-   against the application database. Restart the server after editing the
-   manifest.
+   below the required generation (142) and reports the detected and required
+   versions. Relay does not run migrations or arbitrary SQL against the
+   application database. Restart the server after editing the manifest.
 
 3. Keep `mode: read` for the first pass. Verify the application, workflows,
    steps, queues, and schedules in the console.
@@ -212,13 +223,17 @@ recovery target you require.
 
 **How do I check the application schema?**
 
-Relay does not expose a schema-inspection command. Start Relay in read-only
-Direct mode against a staging copy and check the server log. The Go client
-verifies the schema when it initializes; a failure appears as
-`failed eager data-plane client initialization` and is retried with
-`failed lazy data-plane client initialization`. Schema 123 through 125 is
-supported; 123 and 125 are tested, and 124 is covered by the client's migration
-tolerance. A schema below 123 is refused.
+Run `relay doctor` with the manifest and a database URL. Its `direct.schema`
+check reports the detected schema when the client can confirm it, the required
+generation, and the remedy; when the exact version is not reported, it warns
+that it could not be confirmed. You can also start Relay in read-only Direct
+mode against a staging copy and check the server log: the Go client verifies the
+schema when it initializes, and a failure appears as
+`failed eager data-plane client initialization`, retried with
+`failed lazy data-plane client initialization`. Schema 142 is the current
+generation. Applications at 123 through 125 stay on the previous Relay release
+line during the transition; 130 and intermediate generations are migration
+targets. A schema below 142 is refused by this release.
 
 **Can I run a mixed fleet?**
 
@@ -287,7 +302,7 @@ serializers under in-flight workflows without a staging test.
 
 PostgreSQL and SQLite are supported and tested. SQLite-compatible engines such
 as Turso use the client's SQLite driver and are compatible, but Relay does not
-test them; verify the target engine before production use. The schema window is
+test them; verify the target engine before production use. The schema requirement is
 the same for all three.
 
 **How do I restore control if Relay fails on a post-split SDK?**
@@ -331,10 +346,14 @@ key, and restart it. The application's workflow state is unchanged.
 For Direct mode, disabling the data-plane entry stops Relay from reading the
 application database after you apply the change and restart Relay. Any workflow
 mutations or recovery Relay already performed remain in the application
-database; they are not undone by removing the integration. Relay cannot manage
-or re-enable the proprietary enterprise connector. For a post-split SDK, restore
-your prior control plane and its configuration, or accept a control gap while
-the application keeps executing. Test that rollback before the cutover.
+database; they are not undone by removing the integration. Relay adds no objects
+to that database, so removing it leaves the DBOS schema and state valid and
+Conductor-compatible. An application schema migration run with the SDK's
+system schema migration command is
+separate from Relay; restore the snapshot if it must be undone. Relay cannot
+manage or re-enable the proprietary enterprise connector. For a post-split SDK,
+restore your prior control plane and its configuration, or accept a control gap
+while the application keeps executing. Test that rollback before the cutover.
 
 Relay database upgrades are covered separately in
 [Operations and migrations](operations.md). A Relay binary cannot run against a

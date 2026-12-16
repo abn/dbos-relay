@@ -29,5 +29,7 @@ consequences. One decision per file, added as the project makes them.
   system database
 * [ADR 0016](0016-relay-owned-api-contract.md) - Relay-owned API contract and
   capability intake
+* [ADR 0017](0017-direct-schema-generation-policy.md) - Direct mode schema
+  generation policy
 
 Open decisions that have not been made yet are not recorded here.
