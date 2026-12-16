@@ -430,13 +430,14 @@ func registerDeclarativeDataPlanes(logger *slog.Logger, dpManager dataplane.Mana
 		}
 		timeout := time.Duration(dp.StatementTimeoutSecs) * time.Second
 		if err := dpManager.RegisterApp(dataplane.AppConfig{
-			ApplicationID:    app.ID,
-			ApplicationName:  app.Name,
-			DatabaseURL:      dbURL,
-			Mode:             dataplane.Mode(dp.Mode),
-			Integration:      dataplane.Integration(dp.Integration),
-			StatementTimeout: timeout,
-			MaxConnections:   dp.MaxConnections,
+			ApplicationID:         app.ID,
+			ApplicationName:       app.Name,
+			DatabaseURL:           dbURL,
+			Mode:                  dataplane.Mode(dp.Mode),
+			Integration:           dataplane.Integration(dp.Integration),
+			StatementTimeout:      timeout,
+			MaxConnections:        dp.MaxConnections,
+			AllowUnverifiedDelete: dp.AllowUnverifiedDelete,
 		}); err != nil {
 			logger.Warn("failed to register data plane", "app", appName, "error", err)
 		} else {

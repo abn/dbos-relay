@@ -3,6 +3,7 @@ package dataplane_test
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -160,11 +161,12 @@ func TestDirectSQLiteRetentionTimeAndActive(t *testing.T) {
 	}
 
 	client, err := dataplane.NewSDKClient(dataplane.AppConfig{
-		ApplicationName:  appName,
-		DatabaseURL:      dbURL,
-		Mode:             dataplane.ModeReadWrite,
-		Integration:      dataplane.IntegrationDirect,
-		StatementTimeout: 10 * time.Second,
+		ApplicationName:       appName,
+		DatabaseURL:           dbURL,
+		Mode:                  dataplane.ModeReadWrite,
+		Integration:           dataplane.IntegrationDirect,
+		StatementTimeout:      10 * time.Second,
+		AllowUnverifiedDelete: true,
 	})
 	if err != nil {
 		t.Fatalf("NewSDKClient: %v", err)
@@ -230,11 +232,12 @@ func TestDirectSQLiteRetentionRowsThreshold(t *testing.T) {
 	}
 
 	client, err := dataplane.NewSDKClient(dataplane.AppConfig{
-		ApplicationName:  appName,
-		DatabaseURL:      dbURL,
-		Mode:             dataplane.ModeReadWrite,
-		Integration:      dataplane.IntegrationDirect,
-		StatementTimeout: 10 * time.Second,
+		ApplicationName:       appName,
+		DatabaseURL:           dbURL,
+		Mode:                  dataplane.ModeReadWrite,
+		Integration:           dataplane.IntegrationDirect,
+		StatementTimeout:      10 * time.Second,
+		AllowUnverifiedDelete: true,
 	})
 	if err != nil {
 		t.Fatalf("NewSDKClient: %v", err)
@@ -450,6 +453,125 @@ func TestDirectSQLiteRetentionGlobalTimeoutDelayed(t *testing.T) {
 	if statuses[1] != string(dbos.WorkflowStatusDelayed) {
 		t.Fatalf("expected second DELAYED workflow to remain DELAYED, got %s", statuses[1])
 	}
+}
+
+// TestDirectSQLiteDeleteRequiresUnverifiedDeleteOptIn proves the archive guard
+// against a real SQLite system database: without the opt-in, explicit delete
+// and row-deleting retention are refused before any row is removed. With the
+// opt-in, delete succeeds. Cancel-only retention is covered by the timeout
+// tests, which run without the opt-in.
+func TestDirectSQLiteDeleteRequiresUnverifiedDeleteOptIn(t *testing.T) {
+	dbURL := "sqlite:" + t.TempDir() + "/sys.db"
+	appName := "direct-delete-optin"
+
+	appCtx, err := dbos.NewContext(context.Background(), dbos.Config{
+		AppName:            appName,
+		DatabaseURL:        dbURL,
+		ApplicationVersion: "v1",
+		ExecutorID:         "exec-delete-optin",
+	})
+	if err != nil {
+		t.Fatalf("NewContext: %v", err)
+	}
+	workflow := func(dbos.Context, string) (string, error) { return "done", nil }
+	dbos.RegisterWorkflow(appCtx, workflow, dbos.WithWorkflowName("completed"))
+	if err := dbos.Launch(appCtx); err != nil {
+		t.Fatalf("Launch: %v", err)
+	}
+	defer func() { _ = dbos.Shutdown(appCtx, 5*time.Second) }()
+
+	completedWorkflow := func(t *testing.T) string {
+		t.Helper()
+		handle, err := dbos.RunWorkflow(appCtx, workflow, "x")
+		if err != nil {
+			t.Fatalf("RunWorkflow: %v", err)
+		}
+		if _, err := handle.GetResult(); err != nil {
+			t.Fatalf("GetResult: %v", err)
+		}
+		return handle.GetWorkflowID()
+	}
+
+	newClient := func(t *testing.T, allow bool) dataplane.Client {
+		t.Helper()
+		client, err := dataplane.NewSDKClient(dataplane.AppConfig{
+			ApplicationName:       appName,
+			DatabaseURL:           dbURL,
+			Mode:                  dataplane.ModeReadWrite,
+			Integration:           dataplane.IntegrationDirect,
+			StatementTimeout:      10 * time.Second,
+			AllowUnverifiedDelete: allow,
+		})
+		if err != nil {
+			t.Fatalf("NewSDKClient: %v", err)
+		}
+		t.Cleanup(func() { _ = client.Close() })
+		return client
+	}
+
+	t.Run("delete refused by default", func(t *testing.T) {
+		workflowID := completedWorkflow(t)
+		client := newClient(t, false)
+		_, err := client.Dispatch(context.Background(), &protocol.DeleteWorkflowRequest{
+			Envelope:   protocol.Envelope{Type: protocol.MessageTypeDelete, RequestID: "delete"},
+			WorkflowID: workflowID,
+		})
+		if !errors.Is(err, dataplane.ErrUnverifiedArchiveState) {
+			t.Fatalf("error = %v, want ErrUnverifiedArchiveState", err)
+		}
+		if remaining := listWorkflowIDs(t, client, []string{workflowID}); len(remaining) != 1 {
+			t.Fatalf("refused delete removed rows: %v", remaining)
+		}
+	})
+
+	t.Run("deleting retention refused by default", func(t *testing.T) {
+		workflowID := completedWorkflow(t)
+		client := newClient(t, false)
+		cutoff := int(time.Now().Add(time.Hour).UnixMilli())
+		_, err := client.Dispatch(context.Background(), &protocol.RetentionRequest{
+			Envelope: protocol.Envelope{Type: protocol.MessageTypeRetention, RequestID: "retention"},
+			Body:     protocol.RetentionRequestBody{GCCutoffEpochMs: &cutoff},
+		})
+		if !errors.Is(err, dataplane.ErrUnverifiedArchiveState) {
+			t.Fatalf("error = %v, want ErrUnverifiedArchiveState", err)
+		}
+		if remaining := listWorkflowIDs(t, client, []string{workflowID}); len(remaining) != 1 {
+			t.Fatalf("refused retention removed rows: %v", remaining)
+		}
+	})
+
+	t.Run("invalid retention keeps its validation error", func(t *testing.T) {
+		client := newClient(t, false)
+		cutoff := int(time.Now().Add(time.Hour).UnixMilli())
+		invalid := -1
+		_, err := client.Dispatch(context.Background(), &protocol.RetentionRequest{
+			Envelope: protocol.Envelope{Type: protocol.MessageTypeRetention, RequestID: "retention"},
+			Body:     protocol.RetentionRequestBody{GCCutoffEpochMs: &cutoff, GCRowsThreshold: &invalid},
+		})
+		if err == nil {
+			t.Fatal("expected a validation error")
+		}
+		if errors.Is(err, dataplane.ErrUnverifiedArchiveState) {
+			t.Fatalf("invalid request must not be reported as an archive conflict: %v", err)
+		}
+		if !strings.Contains(err.Error(), "gc_rows_threshold") {
+			t.Fatalf("expected the rows threshold validation error, got %v", err)
+		}
+	})
+
+	t.Run("delete succeeds with opt-in", func(t *testing.T) {
+		workflowID := completedWorkflow(t)
+		client := newClient(t, true)
+		if _, err := client.Dispatch(context.Background(), &protocol.DeleteWorkflowRequest{
+			Envelope:   protocol.Envelope{Type: protocol.MessageTypeDelete, RequestID: "delete"},
+			WorkflowID: workflowID,
+		}); err != nil {
+			t.Fatalf("DeleteWorkflow: %v", err)
+		}
+		if remaining := listWorkflowIDs(t, client, []string{workflowID}); len(remaining) != 0 {
+			t.Fatalf("expected the workflow to be deleted, got %v", remaining)
+		}
+	})
 }
 
 func listWorkflowIDs(t *testing.T, client dataplane.Client, ids []string) []string {

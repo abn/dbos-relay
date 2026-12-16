@@ -458,6 +458,34 @@ func TestRecoverDeadExecutor_DirectSchemaRefusalIsTerminal(t *testing.T) {
 	}
 }
 
+func TestRecoverDeadExecutor_DirectShardingRefusalIsTerminal(t *testing.T) {
+	appID := pgtype.UUID{Bytes: [16]byte{1}, Valid: true}
+
+	// Peer finder that would be called on fallback; must NOT be called.
+	finder := &mockPeerFinder{err: errors.New("peer finder should not be called")}
+	transport := &mockTransport{}
+	direct := &mockDirectRecovery{has: true, err: dataplane.ErrUnsupportedSharding}
+	d := liveness.NewRecoveryDispatcher(finder, transport, &mockDeleter{}, liveness.DispatcherOptions{})
+	d.SetDirectRecovery(direct)
+
+	err := d.RecoverDeadExecutor(context.Background(), appID, "exec-dead", "v1")
+	if err == nil {
+		t.Fatal("expected error for sharding-refused recovery")
+	}
+	if !errors.Is(err, dataplane.ErrUnsupportedSharding) {
+		t.Fatalf("expected error to wrap ErrUnsupportedSharding, got: %v", err)
+	}
+	if !errors.Is(err, liveness.ErrRecoveryFailed) {
+		t.Fatalf("expected error to wrap ErrRecoveryFailed, got: %v", err)
+	}
+	if direct.calls != 1 {
+		t.Fatalf("expected one direct recovery call, got %d", direct.calls)
+	}
+	if len(transport.calls) != 0 {
+		t.Fatalf("peer fallback must not be attempted for sharding refusal, got calls: %v", transport.calls)
+	}
+}
+
 type mockSchemaClient struct {
 	version       int64
 	seen          bool

@@ -73,6 +73,7 @@ data_plane:
     mode: "read-write"
     statement_timeout_secs: 10
     max_connections: 5
+    # allow_unverified_delete: true  # only after verifying no archive/external use
 ```
 
 `relay apply -f relay.yaml --database-url "$RELAY_DATABASE_URL"` provisions
@@ -153,17 +154,66 @@ operation that can serve them:
 | --- | --- |
 | Workflow event, notification, and stream listings | Executor only. The client reads events and streams by key, not by listing, and Relay does not read the system tables directly. A single event can be read by key through the Relay extension below. |
 | Export | Executor only. The serialized workflow format belongs to the executor and is SDK-specific. |
-| Import | Not supported. The Go client has no import operation, and Direct mode does not retry a mutation over an executor socket. |
+| Import | Executor only. The Go client has no import operation. A read-only Direct connection rejects it at the read-only gate with `403 Forbidden`; a read-write Direct connection falls through to a live executor and returns `503 Service Unavailable` with the reason when none is connected. |
 
-Event, notification, and stream listings and export fall through to a live
-executor in Direct mode and return `503 Service Unavailable` with the reason
-when none is connected. Import fails closed in Direct mode for the same reason
-a rejected mutation does: retrying it over a socket could apply it twice. Use
-Attached or Hybrid mode for an SDK that still ships the connector and needs
-import.
+Event, notification, and stream listings, export, and import fall through to a
+live executor in Direct mode and return `503 Service Unavailable` with the
+reason when none is connected. Import is a mutation, so a read-only Direct
+connection rejects it with `403 Forbidden` before an executor is considered;
+a read-write connection may serve it from a connected executor. Relay does not
+retry a mutation against an executor after a database failure.
 
 Every operation uses the official Go client; Relay does not issue raw SQL
 against `dbos.*` tables.
+
+## Sharding
+
+Relay never enables the SDK's sharding mode and never binds shard keys. On
+PostgreSQL, the Go client checks `information_schema` at startup and refuses a
+schema whose `workflow_status` has a `shard_key` column when sharding is not
+enabled, so a sharded PostgreSQL database cannot connect; `relay doctor`
+reports it as a configuration failure. SQLite has no sharded-schema startup
+check because sharding is a PostgreSQL feature, so Relay makes no claim that
+it can detect a sharded SQLite database. With sharding disabled the public
+client does not load shard keys into workflow read results, so one cannot
+appear on a current read. If a future client version returns one, Direct mode
+refuses it instead of dropping it, and the client refuses further database
+operations until Relay restarts. The REST surface maps the refusal to HTTP
+409 Conflict rather than a generic 503.
+
+Source: `dbos-inc/dbos-transact-golang` v1.11.0, commit
+`a3d4f8cbcf057b0bc3171aa51539725c8bdc0583`,
+`dbos/internal/sysdb/sharding.go` (`holdsShardedSchema`,
+`shardedSchemaError`) and its startup call in
+`dbos/internal/sysdb/system_database.go`; confirmed 2026-12-16.
+
+`dbos.NewClient` also reads `DBOS__CLOUD` and `DBOS__CONDUCTOR_*` environment
+variables even when the Conductor configuration fields Relay passes are empty.
+Relay does not intend to use Conductor in Direct mode; do not set those
+variables in Relay's environment.
+
+## Archiving and external storage
+
+`archive_pending` and external-object ownership are not exposed by the public
+client. Relay cannot see whether a workflow is pending archive or owns
+external objects, so explicit delete and row-deleting retention are refused by
+default with HTTP 409 Conflict. Set `allow_unverified_delete: true` on the
+`data_plane` entry only after verifying the application has no
+`archive_pending` rows and no external objects. The flag and the retention
+boundary are documented in [Workflow retention](retention.md).
+
+The v1.11 delete removes workflow and payload rows regardless of
+`archive_pending` and does not touch `external_objects` or external stores.
+Relay cannot inspect or clean external objects; the operator must verify the
+application's archive and external-store cleanup. Relay claims no runtime
+support for sharding, archiving, or external storage.
+
+Source: `dbos-inc/dbos-transact-golang` v1.11.0, commit
+`a3d4f8cbcf057b0bc3171aa51539725c8bdc0583`,
+`dbos/internal/sysdb/system_database.go` (`payloadTables`, `DeleteWorkflows`,
+`deleteWorkflowIDs`),
+`dbos/internal/sysdb/migrations/131_create_external_objects.sql`, and
+`134_add_workflow_status_archive_pending.sql`; confirmed 2026-12-16.
 
 Payloads are read in their stored format, including DBOS portable JSON. Python
 and TypeScript default to native serializers; configure the portable JSON

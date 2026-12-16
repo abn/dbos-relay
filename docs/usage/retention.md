@@ -11,7 +11,9 @@ status: draft
 Retention controls how long completed workflow history is kept in an
 application's system database. Relay stores each application's thresholds
 and dispatches them to a healthy executor, which enforces them against its
-own system database. Relay never deletes application rows itself.
+own system database. In Direct mode Relay enforces them itself through the
+official SDK client against the application system database; it never issues
+raw SQL or DDL.
 
 ## Configuring thresholds
 
@@ -59,6 +61,31 @@ confirmed 2026-09-21).
 The global timeout applies only to workflows owned by the application it
 is configured on.
 
+## Archiving and external storage
+
+Retention and delete are not archive-aware. The public Go client exposes no
+`archive_pending` state and no external-object ownership, so Relay cannot tell
+whether history is waiting to be archived or owns objects in an external store.
+By default, explicit delete and any retention request with a time cutoff or
+rows threshold is refused with HTTP 409 Conflict. Set
+`allow_unverified_delete: true` on the `data_plane` entry only after verifying
+the application has no `archive_pending` rows and no external objects. A
+retention request that only sets a global timeout cancels work and deletes
+nothing, so it needs no opt-in.
+
+The v1.11 delete removes workflow and payload rows regardless of archive state
+and does not touch `external_objects` or external stores. Relay cannot inspect
+or clean external objects; verify the application's archive and external-store
+cleanup. A sharded PostgreSQL system database is refused at client
+initialization. SQLite has no sharded-schema startup check, and Relay claims no
+sharded SQLite detection.
+
+Source: `dbos-inc/dbos-transact-golang` v1.11.0, commit
+`a3d4f8cbcf057b0bc3171aa51539725c8bdc0583`,
+`dbos/internal/sysdb/system_database.go` (`DeleteWorkflows`),
+`dbos/internal/sysdb/migrations/131_create_external_objects.sql`, and
+`134_add_workflow_status_archive_pending.sql`; confirmed 2026-12-16.
+
 ## Dashboard status
 
 Retention is managed through the API, `dbosctl`, and the dashboard
@@ -75,7 +102,7 @@ executors is tracked under `make verify-sdk` and `make verify-live`
 
 Direct mode enforces a schema guard: retention mutations are rejected with
 HTTP 409 Conflict when the application system database schema is newer than
-the tested window (123–125) or its version cannot be confirmed. The guard
+the tested window (142) or its version cannot be confirmed. The guard
 applies to the retention endpoint because retention is a write operation. A
 refused retention update leaves the stored application settings unchanged and
 records a failure audit entry. Liveness recovery also fails closed for

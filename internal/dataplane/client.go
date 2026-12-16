@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"strconv"
+	"sync/atomic"
 	"time"
 
 	"github.com/dbos-inc/dbos-transact-golang/dbos"
@@ -24,6 +25,13 @@ type SDKClient struct {
 	client      dbos.Client
 	cancel      context.CancelFunc
 	schemaGuard schemaGuardPolicy
+	// sharded is set when a public SDK result carries a shard key. Relay has
+	// no sharded routing, so once that happens every later operation on this
+	// client is refused instead of addressing an unknown tenant's rows. The
+	// latch fences operations that begin after the observation; one already
+	// in flight may still complete, which is why the refusal is recorded as
+	// soon as the result is read rather than after it is mapped.
+	sharded atomic.Bool
 }
 
 // schemaGuardPolicy records the outcome of the schema version check at
@@ -124,12 +132,7 @@ func NewSDKClientWithContext(parent context.Context, cfg AppConfig) (Client, err
 	}
 	logger := &multiHandler{first: capture, second: second}
 
-	client, err := dbos.NewClient(ctx, dbos.ClientConfig{
-		DatabaseURL:            dbURL,
-		AppName:                appName,
-		Logger:                 slog.New(logger),
-		SystemDBStartupTimeout: startupTimeout,
-	})
+	client, err := dbos.NewClient(ctx, sdkClientConfig(dbURL, appName, slog.New(logger), startupTimeout))
 	if err != nil {
 		cancel()
 		return nil, fmt.Errorf("failed to create dbos client: %w", err)
@@ -144,6 +147,152 @@ func NewSDKClientWithContext(parent context.Context, cfg AppConfig) (Client, err
 		cancel:      cancel,
 		schemaGuard: policy,
 	}, nil
+}
+
+// sdkClientConfig builds the DBOS client configuration for a Direct
+// connection. Sharding and ExternalStores are deliberately left at their zero
+// values: Relay has no sharded routing and no external-storage backend, so
+// enabling either implicitly would address rows under an unknown tenant or
+// reach a store Relay cannot manage. Conductor is not configured either,
+// because a Conductor client has its own sharding rules.
+//
+// The environment still reaches the SDK: dbos.NewClient reads DBOS__CLOUD and
+// DBOS__CONDUCTOR_* even when these fields are empty, so Relay's environment
+// must not set them. Relay does not intend to use Conductor in Direct mode.
+//
+// Provenance: dbos-inc/dbos-transact-golang v1.11.0, dbos/dbos.go:919
+// (ClientConfig), dbos/dbos.go:751 (cloud environment variables), and
+// dbos/conductor_client.go:45 (a Conductor client rejects Sharding).
+func sdkClientConfig(databaseURL, appName string, logger *slog.Logger, startupTimeout time.Duration) dbos.ClientConfig {
+	return dbos.ClientConfig{
+		DatabaseURL:            databaseURL,
+		AppName:                appName,
+		Logger:                 logger,
+		SystemDBStartupTimeout: startupTimeout,
+	}
+}
+
+// shardingRefusal returns a typed error once this client has observed a shard
+// key. Reads and mutations are both refused: without sharded routing a
+// statement could address another tenant's row. The check fences operations
+// that begin after the latch is set; an operation already in flight can still
+// complete.
+func (c *SDKClient) shardingRefusal(operation string) error {
+	if !c.sharded.Load() {
+		return nil
+	}
+	return fmt.Errorf("%w: refusing %s after a sharded row was observed; restart Relay once the application database is unsharded", ErrUnsupportedSharding, operation)
+}
+
+// unverifiedDeleteRefusal refuses a destructive operation unless the operator
+// opted in. The public client exposes no archive_pending or external-object
+// ownership, so Relay cannot prove that deleting workflow rows is safe.
+//
+// Provenance: dbos-inc/dbos-transact-golang v1.11.0, commit
+// a3d4f8cbcf057b0bc3171aa51539725c8bdc0583. dbos/internal/sysdb/system_database.go:3007
+// (payloadTables), :3017 (DeleteWorkflows), :3057 (deleteWorkflowIDs), and
+// :3086 (workflow_status delete) show the delete path reads neither
+// archive_pending nor external_objects;
+// dbos/internal/sysdb/migrations/131_create_external_objects.sql and
+// 134_add_workflow_status_archive_pending.sql define that state, and
+// dbos/external_storage.go:16 and :27 define the external-object API. Source
+// date confirmed 2026-12-16.
+func (c *SDKClient) unverifiedDeleteRefusal(operation string) error {
+	if c.config.AllowUnverifiedDelete {
+		return nil
+	}
+	return fmt.Errorf("%w: refusing %s; verify that the application has no archive_pending rows or external objects, then set allow_unverified_delete: true for this data plane", ErrUnverifiedArchiveState, operation)
+}
+
+// retentionMayDelete reports whether a retention request can delete workflow
+// rows. A time cutoff deletes directly; a positive rows threshold resolves a
+// cutoff from the Nth newest terminal row, so it can delete as well. A request
+// that only sets a global timeout cancels work and deletes nothing. Invalid
+// parameters are left to enforceRetention so they keep their existing 400
+// semantics instead of being reported as an archive conflict.
+func retentionMayDelete(body protocol.RetentionRequestBody) bool {
+	// Mirror enforceRetention's validation: an invalid request keeps its
+	// existing 400 error instead of being reported as an archive conflict.
+	if body.GCBatchSize != nil && *body.GCBatchSize < 0 {
+		return false
+	}
+	if body.GCRowsThreshold != nil && *body.GCRowsThreshold <= 0 {
+		return false
+	}
+	if body.GCCutoffEpochMs != nil {
+		return true
+	}
+	return body.GCRowsThreshold != nil
+}
+
+// observeShardKey records a shard key returned by a public SDK result and
+// refuses it. An empty key is the unsharded case and changes nothing.
+func (c *SDKClient) observeShardKey(operation, id, key string) error {
+	if key == "" {
+		return nil
+	}
+	c.sharded.Store(true)
+	return fmt.Errorf("%w: %s for %s returned shard key %q", ErrUnsupportedSharding, operation, id, key)
+}
+
+// observeUnshardedStatuses refuses workflow rows that carry a shard key.
+// Provenance: dbos-inc/dbos-transact-golang v1.11.0,
+// dbos/internal/models/workflow_status.go:61 (ShardKey, ParentShardKey). An
+// unsharded client never loads those columns (system_database.go:2008 adds
+// them only when sharded) and refuses a sharded schema at startup
+// (sharding.go:62 and system_database.go:1363), so this is a backstop against
+// a future client change rather than a reachable path today.
+func (c *SDKClient) observeUnshardedStatuses(statuses []dbos.WorkflowStatus) error {
+	for _, s := range statuses {
+		if err := c.observeShardKey("workflow query", s.ID, s.ShardKey); err != nil {
+			return err
+		}
+		if err := c.observeShardKey("workflow query", s.ID, s.ParentShardKey); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// observeUnshardedSteps refuses step rows that name a child shard key.
+// Provenance: dbos-inc/dbos-transact-golang v1.11.0,
+// dbos/internal/models/inputs.go:175 (ChildShardKey).
+func (c *SDKClient) observeUnshardedSteps(workflowID string, steps []dbos.StepInfo) error {
+	for _, s := range steps {
+		if err := c.observeShardKey("workflow steps query", workflowID, s.ChildShardKey); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// observeUnshardedSchedules refuses schedule rows that carry a shard key.
+// Provenance: dbos-inc/dbos-transact-golang v1.11.0,
+// dbos/internal/models/schedule.go:30 (ShardKey).
+func (c *SDKClient) observeUnshardedSchedules(schedules []dbos.WorkflowSchedule) error {
+	for _, s := range schedules {
+		if err := c.observeShardKey("schedule query", s.ScheduleName, s.ShardKey); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// listUnshardedWorkflows is the single workflow-list entrypoint: it refuses a
+// poisoned client and any row carrying a shard key before callers map or act
+// on the result.
+func (c *SDKClient) listUnshardedWorkflows(cli dbos.Client, opts ...dbos.ListWorkflowsOption) ([]dbos.WorkflowStatus, error) {
+	if err := c.shardingRefusal("workflow query"); err != nil {
+		return nil, err
+	}
+	statuses, err := cli.ListWorkflows(cli, opts...)
+	if err != nil {
+		return nil, err
+	}
+	if err := c.observeUnshardedStatuses(statuses); err != nil {
+		return nil, err
+	}
+	return statuses, nil
 }
 
 // multiHandler forwards log records to two underlying handlers.
@@ -210,12 +359,37 @@ func isDirectDatabaseMutation(msgType protocol.MessageType) bool {
 
 // Dispatch executes v1 data-plane operations against the application system database.
 func (c *SDKClient) Dispatch(ctx context.Context, msg protocol.Message) (protocol.Message, error) {
+	// A client that has observed a shard key refuses every operation, reads
+	// included: Relay cannot route a statement to the right shard.
+	if err := c.shardingRefusal(string(msg.GetMessageType())); err != nil {
+		return nil, err
+	}
 	// Schema guard: fail closed for mutations when the schema is newer than
 	// the tested window or its version cannot be confirmed. Reads remain
 	// allowed on any schema the client accepts.
 	if isDirectDatabaseMutation(msg.GetMessageType()) {
 		if err := c.schemaGuard.refusalError(string(msg.GetMessageType())); err != nil {
 			return nil, err
+		}
+	}
+
+	// Archive safety: a delete or a retention request that can delete rows is
+	// refused before any database work unless the operator opted in. The public
+	// client exposes no archive_pending or external-object ownership, so Relay
+	// cannot prove that removing workflow rows is safe. A retention request that
+	// only cancels timed-out work deletes nothing and proceeds.
+	switch m := msg.(type) {
+	case *protocol.DeleteWorkflowRequest:
+		if len(m.WorkflowIDs) > 0 || m.WorkflowID != "" {
+			if err := c.unverifiedDeleteRefusal("deleting workflows"); err != nil {
+				return nil, err
+			}
+		}
+	case *protocol.RetentionRequest:
+		if retentionMayDelete(m.Body) {
+			if err := c.unverifiedDeleteRefusal("retention that deletes workflow history"); err != nil {
+				return nil, err
+			}
 		}
 	}
 
@@ -226,7 +400,7 @@ func (c *SDKClient) Dispatch(ctx context.Context, msg protocol.Message) (protoco
 	cli := dbos.From(dbosCtx, ctx)
 	switch req := msg.(type) {
 	case *protocol.GetWorkflowRequest:
-		statuses, err := cli.ListWorkflows(cli,
+		statuses, err := c.listUnshardedWorkflows(cli,
 			dbos.WithFilterWorkflowIDs(req.WorkflowID),
 			dbos.WithFilterLoadInput(true),
 			dbos.WithFilterLoadOutput(true),
@@ -336,7 +510,7 @@ func (c *SDKClient) Dispatch(ctx context.Context, msg protocol.Message) (protoco
 		if len(req.Body.ApplicationName) > 0 {
 			opts = append(opts, dbos.WithFilterApplicationName(req.Body.ApplicationName...))
 		}
-		statuses, err := cli.ListWorkflows(cli, opts...)
+		statuses, err := c.listUnshardedWorkflows(cli, opts...)
 		if err != nil {
 			return nil, fmt.Errorf("failed to list workflows: %w", err)
 		}
@@ -362,6 +536,9 @@ func (c *SDKClient) Dispatch(ctx context.Context, msg protocol.Message) (protoco
 		steps, err := cli.GetWorkflowSteps(cli, req.WorkflowID, stepOpts...)
 		if err != nil {
 			return nil, fmt.Errorf("failed to get workflow steps for %s: %w", req.WorkflowID, err)
+		}
+		if err := c.observeUnshardedSteps(req.WorkflowID, steps); err != nil {
+			return nil, err
 		}
 		outputs := make([]protocol.WorkflowStepsResponseBody, len(steps))
 		for i, s := range steps {
@@ -511,7 +688,7 @@ func (c *SDKClient) Dispatch(ctx context.Context, msg protocol.Message) (protoco
 		if req.ApplicationVersion != "" {
 			opts = append(opts, dbos.WithFilterAppVersion(req.ApplicationVersion))
 		}
-		statuses, err := cli.ListWorkflows(cli, opts...)
+		statuses, err := c.listUnshardedWorkflows(cli, opts...)
 		if err != nil {
 			return nil, fmt.Errorf("failed to check pending workflows for executor %s: %w", req.ExecutorID, err)
 		}
@@ -545,6 +722,9 @@ func (c *SDKClient) Dispatch(ctx context.Context, msg protocol.Message) (protoco
 		if err != nil {
 			return nil, fmt.Errorf("failed to list schedules: %w", err)
 		}
+		if err := c.observeUnshardedSchedules(schedules); err != nil {
+			return nil, err
+		}
 		loadContext := req.Body.LoadContext == nil || *req.Body.LoadContext
 		outputs := make([]protocol.ScheduleOutput, len(schedules))
 		for i, s := range schedules {
@@ -562,6 +742,9 @@ func (c *SDKClient) Dispatch(ctx context.Context, msg protocol.Message) (protoco
 		schedule, err := cli.GetSchedule(cli, req.ScheduleName)
 		if err != nil {
 			return nil, fmt.Errorf("failed to get schedule %s: %w", req.ScheduleName, err)
+		}
+		if err := c.observeUnshardedSchedules([]dbos.WorkflowSchedule{schedule}); err != nil {
+			return nil, err
 		}
 		loadContext := req.LoadContext == nil || *req.LoadContext
 		output := mapSchedule(schedule, loadContext)
@@ -838,7 +1021,7 @@ func (c *SDKClient) Dispatch(ctx context.Context, msg protocol.Message) (protoco
 		return c.getMetrics(cli, req)
 
 	case *protocol.RetentionRequest:
-		if err := enforceRetention(cli, req.Body); err != nil {
+		if err := c.enforceRetention(cli, req.Body); err != nil {
 			return nil, fmt.Errorf("failed to enforce retention policy: %w", err)
 		}
 		return &protocol.RetentionResponse{
@@ -959,7 +1142,7 @@ func terminalWorkflowOptions() []dbos.ListWorkflowsOption {
 // terminal history first, then cancel workflows that outlived the global
 // timeout. Source: dbos-transact-py dbos/_conductor/conductor.py and
 // dbos-transact-ts src/conductor/conductor.ts retention handlers.
-func enforceRetention(cli dbos.Client, body protocol.RetentionRequestBody) error {
+func (c *SDKClient) enforceRetention(cli dbos.Client, body protocol.RetentionRequestBody) error {
 	batchSize := defaultRetentionBatchSize
 	if body.GCBatchSize != nil {
 		if *body.GCBatchSize < 0 {
@@ -970,17 +1153,17 @@ func enforceRetention(cli dbos.Client, body protocol.RetentionRequestBody) error
 		}
 	}
 
-	cutoff, err := retentionCutoff(cli, body)
+	cutoff, err := c.retentionCutoff(cli, body)
 	if err != nil {
 		return err
 	}
 	if cutoff != nil {
-		if err := deleteTerminalWorkflowsBefore(cli, *cutoff, batchSize); err != nil {
+		if err := c.deleteTerminalWorkflowsBefore(cli, *cutoff, batchSize); err != nil {
 			return err
 		}
 	}
 	if body.TimeoutCutoffEpochMs != nil {
-		if err := cancelActiveWorkflowsBefore(cli, time.UnixMilli(int64(*body.TimeoutCutoffEpochMs)), batchSize); err != nil {
+		if err := c.cancelActiveWorkflowsBefore(cli, time.UnixMilli(int64(*body.TimeoutCutoffEpochMs)), batchSize); err != nil {
 			return err
 		}
 	}
@@ -990,7 +1173,7 @@ func enforceRetention(cli dbos.Client, body protocol.RetentionRequestBody) error
 // retentionCutoff resolves the more restrictive of the time threshold and the
 // rows threshold. The rows threshold is the creation time of the Nth newest
 // terminal workflow, which keeps that workflow and every newer one.
-func retentionCutoff(cli dbos.Client, body protocol.RetentionRequestBody) (*time.Time, error) {
+func (c *SDKClient) retentionCutoff(cli dbos.Client, body protocol.RetentionRequestBody) (*time.Time, error) {
 	var cutoff *time.Time
 	if body.GCCutoffEpochMs != nil {
 		value := time.UnixMilli(int64(*body.GCCutoffEpochMs))
@@ -1006,7 +1189,7 @@ func retentionCutoff(cli dbos.Client, body protocol.RetentionRequestBody) (*time
 			dbos.WithFilterLimit(1),
 			dbos.WithFilterOffset(threshold-1),
 		)
-		rows, err := cli.ListWorkflows(cli, opts...)
+		rows, err := c.listUnshardedWorkflows(cli, opts...)
 		if err != nil {
 			return nil, fmt.Errorf("failed to resolve the retention row threshold: %w", err)
 		}
@@ -1020,7 +1203,7 @@ func retentionCutoff(cli dbos.Client, body protocol.RetentionRequestBody) (*time
 	return cutoff, nil
 }
 
-func deleteTerminalWorkflowsBefore(cli dbos.Client, cutoff time.Time, batchSize int) error {
+func (c *SDKClient) deleteTerminalWorkflowsBefore(cli dbos.Client, cutoff time.Time, batchSize int) error {
 	// The client filter is inclusive (created_at <= cutoff), while the SDK
 	// retention delete is strict (created_at < cutoff). Step back one
 	// millisecond, the stored precision, so a workflow created exactly at the
@@ -1036,7 +1219,7 @@ func deleteTerminalWorkflowsBefore(cli dbos.Client, cutoff time.Time, batchSize 
 			dbos.WithFilterCreatedBefore(exclusiveBefore),
 			dbos.WithFilterLimit(batchSize),
 		)
-		rows, err := cli.ListWorkflows(cli, opts...)
+		rows, err := c.listUnshardedWorkflows(cli, opts...)
 		if err != nil {
 			return fmt.Errorf("failed to list workflows for retention: %w", err)
 		}
@@ -1071,10 +1254,10 @@ func activeTimeoutStatuses() []dbos.WorkflowStatusType {
 	}
 }
 
-func cancelActiveWorkflowsBefore(cli dbos.Client, cutoff time.Time, batchSize int) error {
+func (c *SDKClient) cancelActiveWorkflowsBefore(cli dbos.Client, cutoff time.Time, batchSize int) error {
 	for _, status := range activeTimeoutStatuses() {
 		for {
-			rows, err := cli.ListWorkflows(cli,
+			rows, err := c.listUnshardedWorkflows(cli,
 				dbos.WithFilterStatus(status),
 				dbos.WithFilterCreatedBefore(cutoff),
 				dbos.WithFilterLimit(batchSize),
@@ -1112,6 +1295,9 @@ func (c *SDKClient) GetEvent(ctx context.Context, workflowID, key string) (Workf
 	if key == "" {
 		return WorkflowEvent{}, fmt.Errorf("event key is required")
 	}
+	if err := c.shardingRefusal("event read"); err != nil {
+		return WorkflowEvent{}, err
+	}
 	dbosCtx, ok := c.client.(dbos.Context)
 	if !ok {
 		return WorkflowEvent{}, fmt.Errorf("data-plane client does not expose a DBOS context")
@@ -1133,6 +1319,9 @@ func (c *SDKClient) GetEvent(ctx context.Context, workflowID, key string) (Workf
 // value. Source: dbos-transact-golang v1.11.0, dbos/workflow.go Enqueue (line
 // 2985) and dbos/serialization.go PortableWorkflowArgs.
 func (c *SDKClient) Enqueue(ctx context.Context, input EnqueueWorkflowInput) (EnqueueWorkflowResult, error) {
+	if err := c.shardingRefusal("enqueue"); err != nil {
+		return EnqueueWorkflowResult{}, err
+	}
 	if err := c.schemaGuard.refusalError("enqueue"); err != nil {
 		return EnqueueWorkflowResult{}, err
 	}
@@ -1171,6 +1360,9 @@ func (c *SDKClient) Enqueue(ctx context.Context, input EnqueueWorkflowInput) (En
 // another language can decode it. Source: dbos-transact-golang v1.11.0,
 // dbos/workflow.go Send (line 4285) and dbos/serialization.go WithPortableSend.
 func (c *SDKClient) Send(ctx context.Context, input SendWorkflowMessageInput) error {
+	if err := c.shardingRefusal("send"); err != nil {
+		return err
+	}
 	if err := c.schemaGuard.refusalError("send"); err != nil {
 		return err
 	}
@@ -1211,6 +1403,9 @@ func (c *SDKClient) Recover(ctx context.Context, executorIDs []string, appVersio
 	if len(executorIDs) == 0 {
 		return nil, nil
 	}
+	if err := c.shardingRefusal(string(protocol.MessageTypeRecovery)); err != nil {
+		return nil, err
+	}
 	if err := c.schemaGuard.refusalError(string(protocol.MessageTypeRecovery)); err != nil {
 		return nil, err
 	}
@@ -1228,6 +1423,14 @@ func (c *SDKClient) Recover(ctx context.Context, executorIDs []string, appVersio
 	}
 	ids := make([]string, len(recovered))
 	for i, workflow := range recovered {
+		// The re-enqueue already ran, but a sharded result still poisons the
+		// client so nothing else addresses the wrong tenant. Provenance:
+		// dbos-inc/dbos-transact-golang v1.11.0,
+		// dbos/internal/sysdb/system_database.go:7009 (RecoveredWorkflow carries
+		// ShardKey, populated only on a sharded system database).
+		if err := c.observeShardKey("recovery", workflow.ID, workflow.ShardKey); err != nil {
+			return nil, err
+		}
 		ids[i] = workflow.ID
 	}
 	return ids, nil
@@ -1237,6 +1440,9 @@ func (c *SDKClient) Recover(ctx context.Context, executorIDs []string, appVersio
 // workflows. It is the direct-mode equivalent of the socket
 // exist_pending_workflows probe.
 func (c *SDKClient) HasPendingWorkflows(ctx context.Context, executorID, appVersion string) (bool, error) {
+	if err := c.shardingRefusal("pending workflow check"); err != nil {
+		return false, err
+	}
 	dbosCtx, ok := c.client.(dbos.Context)
 	if !ok {
 		return false, fmt.Errorf("data-plane client does not expose a DBOS context")
@@ -1250,7 +1456,7 @@ func (c *SDKClient) HasPendingWorkflows(ctx context.Context, executorID, appVers
 	if appVersion != "" {
 		opts = append(opts, dbos.WithFilterAppVersion(appVersion))
 	}
-	statuses, err := cli.ListWorkflows(cli, opts...)
+	statuses, err := c.listUnshardedWorkflows(cli, opts...)
 	if err != nil {
 		return false, err
 	}

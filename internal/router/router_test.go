@@ -863,6 +863,29 @@ func TestDispatch_DirectExplainsExecutorOnlyOperations(t *testing.T) {
 	}
 }
 
+func TestDispatch_DirectImportFallsThroughToLiveExecutor(t *testing.T) {
+	hubRes := &protocol.ImportWorkflowResponse{
+		Envelope: protocol.Envelope{Type: protocol.MessageTypeImportWorkflow, RequestID: "req"},
+	}
+	r := directTestRouter(t, dataplane.IntegrationDirect,
+		func(ctx context.Context, appID pgtype.UUID, msg protocol.Message) (protocol.Message, error) {
+			return nil, fmt.Errorf("%w: %s", dataplane.ErrUnsupportedOperation, msg.GetMessageType())
+		},
+		func(ctx context.Context, appID pgtype.UUID, msg protocol.Message) (protocol.Message, error) {
+			return hubRes, nil
+		},
+	)
+	got, err := r.Dispatch(context.Background(), "acme", "billing", &protocol.ImportWorkflowRequest{
+		Envelope: protocol.Envelope{Type: protocol.MessageTypeImportWorkflow, RequestID: "req"},
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got != hubRes {
+		t.Fatalf("expected the live executor response, got %v", got)
+	}
+}
+
 func TestDispatch_AttachedIgnoresDatabase(t *testing.T) {
 	hubRes := &protocol.ListWorkflowsResponse{Envelope: protocol.Envelope{Type: protocol.MessageTypeListWorkflows, RequestID: "req"}}
 	r := directTestRouter(t, dataplane.IntegrationAttached,
@@ -1271,6 +1294,56 @@ func TestDispatch_DirectSchemaGuardIsTerminal(t *testing.T) {
 	}
 	if hubCalled {
 		t.Fatal("schema-guarded mutation must not fall through to the executor")
+	}
+}
+
+// TestDispatch_DirectShardingIsTerminal proves a poisoned Direct read never
+// falls back to a live executor: the executor could serve a different tenant's
+// view of a workflow ID that is only unique per shard.
+func TestDispatch_DirectShardingIsTerminal(t *testing.T) {
+	hubCalled := false
+	r := directTestRouter(t, dataplane.IntegrationDirect,
+		func(ctx context.Context, appID pgtype.UUID, msg protocol.Message) (protocol.Message, error) {
+			return nil, dataplane.ErrUnsupportedSharding
+		},
+		func(ctx context.Context, appID pgtype.UUID, msg protocol.Message) (protocol.Message, error) {
+			hubCalled = true
+			return &protocol.ListWorkflowsResponse{Envelope: protocol.Envelope{Type: protocol.MessageTypeListWorkflows}}, nil
+		},
+	)
+	_, err := r.Dispatch(context.Background(), "acme", "billing", &protocol.ListWorkflowsRequest{
+		Envelope: protocol.Envelope{Type: protocol.MessageTypeListWorkflows, RequestID: "list"},
+	})
+	if !errors.Is(err, router.ErrUnsupportedSharding) {
+		t.Fatalf("expected ErrUnsupportedSharding, got %v", err)
+	}
+	if hubCalled {
+		t.Fatal("a poisoned Direct read must not fall through to the executor")
+	}
+}
+
+// TestDispatch_DirectUnverifiedArchiveIsTerminal proves a refused delete is
+// not retried over an executor socket.
+func TestDispatch_DirectUnverifiedArchiveIsTerminal(t *testing.T) {
+	hubCalled := false
+	r := directTestRouter(t, dataplane.IntegrationDirect,
+		func(ctx context.Context, appID pgtype.UUID, msg protocol.Message) (protocol.Message, error) {
+			return nil, dataplane.ErrUnverifiedArchiveState
+		},
+		func(ctx context.Context, appID pgtype.UUID, msg protocol.Message) (protocol.Message, error) {
+			hubCalled = true
+			return &protocol.DeleteWorkflowResponse{Success: true}, nil
+		},
+	)
+	_, err := r.Dispatch(context.Background(), "acme", "billing", &protocol.DeleteWorkflowRequest{
+		Envelope:   protocol.Envelope{Type: protocol.MessageTypeDelete, RequestID: "delete"},
+		WorkflowID: "wf-1",
+	})
+	if !errors.Is(err, router.ErrUnverifiedArchiveState) {
+		t.Fatalf("expected ErrUnverifiedArchiveState, got %v", err)
+	}
+	if hubCalled {
+		t.Fatal("an unverified delete must not fall through to the executor")
 	}
 }
 

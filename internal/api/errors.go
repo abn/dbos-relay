@@ -45,6 +45,14 @@ func RouterErrorToModel(err error) (int, gen.ErrorModel) {
 		return http.StatusBadRequest, MakeErrorModel(http.StatusBadRequest, "Executor Error", err.Error())
 	case errors.Is(err, router.ErrStoreUnavailable):
 		return http.StatusServiceUnavailable, MakeErrorModel(http.StatusServiceUnavailable, "Service Unavailable", "database store is unavailable")
+	// These reach the API wrapped in ErrDataPlaneUnavailable when the router
+	// has no dedicated case, so they are matched before the generic
+	// data-plane case. A sharded database is never safe to address, and a
+	// delete without archive verification needs an explicit operator opt-in.
+	case errors.Is(err, router.ErrUnsupportedSharding):
+		return http.StatusConflict, MakeErrorModel(http.StatusConflict, "Conflict", err.Error())
+	case errors.Is(err, router.ErrUnverifiedArchiveState):
+		return http.StatusConflict, MakeErrorModel(http.StatusConflict, "Conflict", err.Error())
 	case errors.Is(err, router.ErrDataPlaneUnavailable):
 		return http.StatusServiceUnavailable, MakeErrorModel(http.StatusServiceUnavailable, "Service Unavailable", "data-plane unavailable")
 	case errors.Is(err, router.ErrReadOnlyMode):

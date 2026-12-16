@@ -99,6 +99,7 @@ The declarative manifest schema supports the following fields:
   * `mode`: Access mode (`read` or `read-write`, defaults to `read`). Read-write is required for lifecycle mutations, schedule changes, and recovery.
   * `statement_timeout_secs`: Statement execution timeout.
   * `max_connections`: Connection pool size.
+  * `allow_unverified_delete`: Permits explicit delete and row-deleting retention when archive and external-object state cannot be verified through the public client. Defaults to `false`; enable it only after confirming the application has no `archive_pending` rows or external objects. The v1.11 delete does not touch external objects or stores, so verify their cleanup with the application's tooling. See [Direct mode](direct.md) and [Workflow retention](retention.md).
 
 `relay apply` does not register data-plane connections. Start Relay with
 `RELAY_CONFIG` pointing at the manifest so the server registers each non-Attached

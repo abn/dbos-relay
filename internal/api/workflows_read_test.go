@@ -3,12 +3,15 @@ package api_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/abn/relay/internal/api"
 	"github.com/abn/relay/internal/api/gen"
+	"github.com/abn/relay/internal/dataplane"
 	"github.com/abn/relay/internal/protocol"
 	"github.com/abn/relay/internal/router"
 )
@@ -187,6 +190,31 @@ func TestListWorkflows(t *testing.T) {
 		}
 		if prob.StatusCode != http.StatusNotFound {
 			t.Errorf("expected status 404, got %d", prob.StatusCode)
+		}
+	})
+
+	t.Run("sharded refusal maps to conflict", func(t *testing.T) {
+		r := &mockWorkflowRouter{
+			dispatchFunc: func(_ context.Context, _, _ string, _ protocol.Message) (protocol.Message, error) {
+				return nil, router.ErrUnsupportedSharding
+			},
+		}
+
+		server := api.NewServer(r, nil, nil)
+		respObj, err := server.ListWorkflows(context.Background(), gen.ListWorkflowsRequestObject{
+			OrgName: "my-org",
+			AppName: "my-app",
+		})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+
+		prob, ok := respObj.(gen.ListWorkflowsdefaultApplicationProblemPlusJSONResponse)
+		if !ok {
+			t.Fatalf("expected default problem response, got %T", respObj)
+		}
+		if prob.StatusCode != http.StatusConflict {
+			t.Errorf("expected status 409, got %d", prob.StatusCode)
 		}
 	})
 
@@ -649,6 +677,42 @@ func TestRouterErrorToModel(t *testing.T) {
 		}
 		if errModel.Title == nil || *errModel.Title != "Conflict" {
 			t.Errorf("expected title 'Conflict', got %v", errModel.Title)
+		}
+	})
+
+	t.Run("returns 409 on a sharded data-plane refusal", func(t *testing.T) {
+		// The router wraps data-plane failures as ErrDataPlaneUnavailable but
+		// keeps the cause in the chain, so the sharding refusal must win over
+		// the generic 503 mapping.
+		err := fmt.Errorf("%w: data-plane fallback failed: %w",
+			router.ErrDataPlaneUnavailable,
+			fmt.Errorf("%w: workflow wf-1 carries shard key %q",
+				dataplane.ErrUnsupportedSharding, "tenant-a"))
+		status, errModel := api.RouterErrorToModel(err)
+		if status != http.StatusConflict {
+			t.Errorf("expected status 409, got %d", status)
+		}
+		if errModel.Status == nil || *errModel.Status != int64(http.StatusConflict) {
+			t.Errorf("expected error model status 409, got %v", errModel.Status)
+		}
+		if errModel.Title == nil || *errModel.Title != "Conflict" {
+			t.Errorf("expected title 'Conflict', got %v", errModel.Title)
+		}
+	})
+
+	t.Run("returns 409 on an unverified delete refusal", func(t *testing.T) {
+		err := fmt.Errorf("%w: data-plane fallback failed: %w",
+			router.ErrDataPlaneUnavailable,
+			fmt.Errorf("%w: refusing deleting workflows; verify archive state, then set allow_unverified_delete: true", dataplane.ErrUnverifiedArchiveState))
+		status, errModel := api.RouterErrorToModel(err)
+		if status != http.StatusConflict {
+			t.Errorf("expected status 409, got %d", status)
+		}
+		if errModel.Status == nil || *errModel.Status != int64(http.StatusConflict) {
+			t.Errorf("expected error model status 409, got %v", errModel.Status)
+		}
+		if errModel.Detail == nil || !strings.Contains(*errModel.Detail, "allow_unverified_delete") {
+			t.Errorf("expected the opt-in guidance in the detail, got %v", errModel.Detail)
 		}
 	})
 }

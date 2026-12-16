@@ -5,6 +5,7 @@ import (
 	"errors"
 	"reflect"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -25,6 +26,15 @@ func TestNonDatabaseReason(t *testing.T) {
 		if reason := NonDatabaseReason(messageType); reason == "" {
 			t.Errorf("expected a reason for %s", messageType)
 		}
+	}
+	// Import is a mutation the database path cannot serve, not an operation
+	// Direct mode forbids: read-write mode falls through to a live executor.
+	importReason := NonDatabaseReason(protocol.MessageTypeImportWorkflow)
+	if !strings.Contains(importReason, "live executor") || !strings.Contains(importReason, "no import operation") {
+		t.Errorf("import reason should name the live-executor requirement and the missing client operation, got %q", importReason)
+	}
+	if strings.Contains(importReason, "not supported in Direct") || strings.Contains(importReason, "retry") {
+		t.Errorf("import reason must not claim Direct mode forbids it or that a mutation is retried, got %q", importReason)
 	}
 	databaseBacked := []protocol.MessageType{
 		protocol.MessageTypeGetMetrics,

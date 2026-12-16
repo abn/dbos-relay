@@ -2,6 +2,7 @@ package doctor
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -18,12 +19,13 @@ import (
 )
 
 type resolvedApp struct {
-	Name             string
-	URL              string
-	Mode             dataplane.Mode
-	Integration      dataplane.Integration
-	StatementTimeout time.Duration
-	MaxConnections   int
+	Name                  string
+	URL                   string
+	Mode                  dataplane.Mode
+	Integration           dataplane.Integration
+	StatementTimeout      time.Duration
+	MaxConnections        int
+	AllowUnverifiedDelete bool
 }
 
 func runManifestChecks(ctx context.Context, report *Report, manifest *declarative.Config, loadErr error, s *store.Store) []resolvedApp {
@@ -125,12 +127,13 @@ func runManifestChecks(ctx context.Context, report *Report, manifest *declarativ
 			"",
 		)
 		resolved = append(resolved, resolvedApp{
-			Name:             name,
-			URL:              url,
-			Mode:             mode,
-			Integration:      integration,
-			StatementTimeout: time.Duration(dp.StatementTimeoutSecs) * time.Second,
-			MaxConnections:   dp.MaxConnections,
+			Name:                  name,
+			URL:                   url,
+			Mode:                  mode,
+			Integration:           integration,
+			StatementTimeout:      time.Duration(dp.StatementTimeoutSecs) * time.Second,
+			MaxConnections:        dp.MaxConnections,
+			AllowUnverifiedDelete: dp.AllowUnverifiedDelete,
 		})
 	}
 	return resolved
@@ -208,13 +211,14 @@ func checkDataPlane(ctx context.Context, report *Report, app resolvedApp, opts O
 	}
 
 	cfg := dataplane.AppConfig{
-		ApplicationName:  app.Name,
-		DatabaseURL:      app.URL,
-		Mode:             app.Mode,
-		Integration:      app.Integration,
-		MaxConnections:   maxConnections,
-		StatementTimeout: statementTimeout,
-		Logger:           slog.New(slog.NewTextHandler(io.Discard, nil)),
+		ApplicationName:       app.Name,
+		DatabaseURL:           app.URL,
+		Mode:                  app.Mode,
+		Integration:           app.Integration,
+		MaxConnections:        maxConnections,
+		StatementTimeout:      statementTimeout,
+		AllowUnverifiedDelete: app.AllowUnverifiedDelete,
+		Logger:                slog.New(slog.NewTextHandler(io.Discard, nil)),
 	}
 	client, err := dataplane.NewSDKClientWithContext(ctx, cfg)
 	if err != nil {
@@ -225,6 +229,7 @@ func checkDataPlane(ctx context.Context, report *Report, app resolvedApp, opts O
 			"Check the connection URL, network path, database role, and schema generation.",
 		)
 		if !addSchemaConnectFailure(report, app, err) {
+			addShardingConnectFailure(report, app, err)
 			report.Add("direct.schema["+app.Name+"]", StatusSkip, "the client could not connect.", "")
 			report.Add("data-plane.read["+app.Name+"]", StatusSkip, "the client could not connect.", "")
 		}
@@ -249,6 +254,7 @@ func checkDataPlane(ctx context.Context, report *Report, app resolvedApp, opts O
 	addReadCheck(ctx, report, app, client)
 	addDataPlaneWriteCheck(report, app)
 	addScheduleCheck(ctx, report, app, client)
+	addArchiveExternalCheck(report, app)
 }
 
 type schemaVersionReporter interface {
@@ -340,6 +346,49 @@ func addSchemaConnectFailure(report *Report, app resolvedApp, connectErr error) 
 	return true
 }
 
+// shardedSchemaPattern matches the SDK's refusal of a shard-keyed system
+// schema when sharding is not enabled. Provenance:
+// dbos-inc/dbos-transact-golang v1.11.0, dbos/internal/sysdb/sharding.go:57
+// (shardedSchemaError). The sentinel is not exported, so the message is the
+// only public signal.
+var shardedSchemaPattern = regexp.MustCompile(`(?i)sharded system schema|system schema .* is sharded`)
+
+// addShardingConnectFailure records a sharded-schema diagnostic for a client
+// that could not connect, and reports whether the failure was a sharding
+// refusal. Relay never enables the SDK's sharding mode, so this is a
+// configuration error rather than a transient connection failure.
+func addShardingConnectFailure(report *Report, app resolvedApp, connectErr error) bool {
+	if connectErr == nil || !shardedSchemaPattern.MatchString(connectErr.Error()) {
+		return false
+	}
+	report.Add(
+		"data-plane.sharding["+app.Name+"]",
+		StatusFail,
+		"the PostgreSQL application system schema is sharded, which is not supported: Relay never enables the SDK's sharding mode.",
+		"Point Relay at an unsharded DBOS system database, or use Attached mode with a Conductor-capable SDK.",
+	)
+	return true
+}
+
+// addShardingResultCheck records a sharded result returned after the client
+// connected, once per application: the read and schedule checks can both hit
+// the poisoned client. Relay never enables sharding, so the row cannot be
+// mapped to a tenant.
+func addShardingResultCheck(report *Report, app resolvedApp) {
+	id := "data-plane.sharding[" + app.Name + "]"
+	for _, check := range report.Checks {
+		if check.ID == id {
+			return
+		}
+	}
+	report.Add(
+		id,
+		StatusFail,
+		"the public client returned a sharded result, which Relay does not support.",
+		"Use an unsharded system database or Attached mode; Relay never guesses a shard key.",
+	)
+}
+
 func addReadCheck(ctx context.Context, report *Report, app resolvedApp, client dataplane.Client) {
 	limit := 1
 	resp, err := client.Dispatch(ctx, &protocol.ListWorkflowsRequest{
@@ -353,6 +402,11 @@ func addReadCheck(ctx context.Context, report *Report, app resolvedApp, client d
 		},
 	})
 	if err != nil {
+		if errors.Is(err, dataplane.ErrUnsupportedSharding) {
+			addShardingResultCheck(report, app)
+			report.Add("data-plane.read["+app.Name+"]", StatusSkip, "sharded results are not supported.", "")
+			return
+		}
 		report.Add(
 			"data-plane.read["+app.Name+"]",
 			StatusFail,
@@ -399,6 +453,31 @@ func addDataPlaneWriteCheck(report *Report, app resolvedApp) {
 	}
 }
 
+// addArchiveExternalCheck records the archive/external boundary that the
+// public client cannot verify. Relay fails closed: explicit delete and
+// row-deleting retention are refused by default and require the
+// allow_unverified_delete opt-in. The v1.11 delete does not touch external
+// objects or stores, so their cleanup stays with the application's tooling.
+func addArchiveExternalCheck(report *Report, app resolvedApp) {
+	id := "data-plane.archive-external[" + app.Name + "]"
+	remedy := "Verify that the application has no archive_pending rows or external objects, and clean external objects with the application's tooling before deleting history."
+	if app.AllowUnverifiedDelete {
+		report.Add(
+			id,
+			StatusWarn,
+			"allow_unverified_delete is enabled: archive and external-object state still cannot be inspected through the MIT Go client.",
+			remedy,
+		)
+		return
+	}
+	report.Add(
+		id,
+		StatusSkip,
+		"archive and external-object state cannot be inspected through the MIT Go client, so Direct delete and row-deleting retention are refused by default.",
+		remedy,
+	)
+}
+
 func addScheduleCheck(ctx context.Context, report *Report, app resolvedApp, client dataplane.Client) {
 	loadContext := false
 	resp, err := client.Dispatch(ctx, &protocol.ListSchedulesRequest{
@@ -412,6 +491,11 @@ func addScheduleCheck(ctx context.Context, report *Report, app resolvedApp, clie
 		},
 	})
 	if err != nil {
+		if errors.Is(err, dataplane.ErrUnsupportedSharding) {
+			addShardingResultCheck(report, app)
+			report.Add("schedules["+app.Name+"]", StatusSkip, "sharded results are not supported.", "")
+			return
+		}
 		report.Add(
 			"schedules["+app.Name+"]",
 			StatusFail,

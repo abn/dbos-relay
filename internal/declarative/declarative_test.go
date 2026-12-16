@@ -40,6 +40,7 @@ data_plane:
     mode: "read"
     statement_timeout_secs: 15
     max_connections: 5
+    allow_unverified_delete: true
 `
 
 func TestParse_Valid(t *testing.T) {
@@ -66,6 +67,9 @@ func TestParse_Valid(t *testing.T) {
 	}
 	if len(cfg.DataPlanes) != 1 {
 		t.Errorf("expected 1 data_plane, got %d", len(cfg.DataPlanes))
+	}
+	if dp := cfg.DataPlanes["order-service"]; !dp.AllowUnverifiedDelete {
+		t.Error("expected allow_unverified_delete to parse as true")
 	}
 }
 

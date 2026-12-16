@@ -61,12 +61,29 @@ Direct database access is governed by strict architectural boundaries:
   also fails closed for unsupported schemas and does not fall back to executor
   recovery. Java `1.2.0` is the Attached ceiling at schema 114; later Java
   releases are post-split, and Java Direct mode is a separate future decision.
+* **Unsharded and archive-blind**: Relay never enables the SDK's sharding mode
+  or configures external stores. On PostgreSQL the client refuses a
+  shard-keyed schema at startup; SQLite has no sharded-schema check, and Relay
+  makes no claim that it can detect a sharded SQLite database. With sharding
+  disabled the client does not load shard keys into workflow read results, so a
+  row carrying one is a future-SDK backstop: if one appears, the client is
+  poisoned into a typed refusal (HTTP 409 Conflict on the REST surface) instead
+  of dropping the field. The client exposes no `archive_pending` state or
+  external-object ownership, so explicit delete and row-deleting retention are
+  refused unless `allow_unverified_delete` opts in, and the SDK's delete does
+  not touch external objects or stores. Relay claims no runtime support for
+  sharding, archiving, or external storage. (Source:
+  `dbos-inc/dbos-transact-golang` v1.11.0, commit
+  `a3d4f8cbcf057b0bc3171aa51539725c8bdc0583`,
+  `dbos/internal/sysdb/system_database.go` `DeleteWorkflows`, migrations 131
+  and 134; confirmed 2026-12-16.)
 * **Supported operations**: workflow queries, steps, aggregates, cancel, resume,
   fork, rewind, delete, schedules, queues, application versions, and recovery.
-  Workflow event, notification, and stream listings, export and import, metrics
-  that require in-process telemetry, and retention execution stay on the
-  executor path and return `503 Service Unavailable` when no executor is
-  connected.
+  Workflow event, notification, and stream listings, export and import, and
+  metrics that require in-process telemetry stay on the executor path and
+  return `503 Service Unavailable` when no executor is connected. Import is a
+  mutation, so a read-only Direct connection rejects it with `403 Forbidden`
+  before the executor path.
 * **Integration precedence**: `direct` prefers the database for every operation
   and uses a live executor only for operations the database cannot serve.
   `hybrid` prefers the executor and falls back to the database. `attached`
@@ -111,6 +128,7 @@ Configuration parameters:
 * `mode`: Access mode (`read` or `read-write`). Defaults to `read`.
 * `statement_timeout_secs`: Enforced statement timeout bounding queries.
 * `max_connections`: Maximum pool size allocated for this application's client.
+* `allow_unverified_delete`: Permits explicit delete and row-deleting retention when archive and external-object state cannot be verified through the public client. Defaults to `false`; the v1.11 delete does not touch external objects or stores, so verify their cleanup with the application's tooling before enabling it. See [Direct mode](../usage/direct.md) and [Workflow retention](../usage/retention.md).
 
 ## Multi-database fleet architecture
 
