@@ -14,7 +14,11 @@ Relay store constraints were widened from 255 to 256: PostgreSQL via the
 character-set and length check `name ~ '^[a-z0-9-_]+$' AND char_length(name)
 BETWEEN 3 AND 256` in migration 0010 (PostgreSQL rejects regexp repetition
 counts above 255), SQLite via the rebuilt `length(name) <= 256` applications
-table in migration 0010 (preserving all referencing child rows). The declarative validator already accepted 3-256
-and was kept consistent. Updated `docs/discovery/rest-surface.md` (identifier
-section and item 9), `docs/usage/declarative.md`, and added tests proving
-the boundaries and child-row survival on SQLite.
+table in migration 0010 (preserving all referencing child rows). Rolling
+back across 0010 is refused before the down migration runs when any
+application name exceeds 255 characters, leaving the schema clean at
+version 10 with rows intact. The declarative validator already accepted
+3-256 and was kept consistent. Updated `docs/discovery/rest-surface.md`
+(identifier section and item 9), `docs/usage/declarative.md`, and added
+tests proving the boundaries, child-row survival on SQLite, and the clean
+rollback refusal on SQLite and PostgreSQL.

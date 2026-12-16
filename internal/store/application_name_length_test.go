@@ -232,12 +232,12 @@ func TestApplicationNameLength_MigrationBoundaries(t *testing.T) {
 			t.Fatalf("migrate down: %v", err)
 		}
 
-		v, _, err := s.MigrateVersion(ctx)
+		v, dirty, err := s.MigrateVersion(ctx)
 		if err != nil {
 			t.Fatalf("get version after down: %v", err)
 		}
-		if v != 9 {
-			t.Fatalf("expected version 9 after down, got %d", v)
+		if v != 9 || dirty {
+			t.Fatalf("expected version 9 clean after down, got %d dirty=%v", v, dirty)
 		}
 
 		// Verify child rows survive the down migration
@@ -446,6 +446,15 @@ func TestApplicationNameLength_MigrationBoundaries(t *testing.T) {
 			t.Fatal("expected down migration to fail with 256-char name present, got nil")
 		}
 
+		// Verify the down migration to 9 reported the rollback cleanly.
+		v, dirty, err := s.MigrateVersion(ctx)
+		if err != nil {
+			t.Fatalf("get version after refused down migration: %v", err)
+		}
+		if v != 10 || dirty {
+			t.Fatalf("expected version 10 clean after refused down migration, got version %d dirty=%v", v, dirty)
+		}
+
 		// Verify the app still exists (migration didn't corrupt data)
 		fetchedApp, err := s.Queries().GetApplicationByName(ctx, gen.GetApplicationByNameParams{
 			OrganisationID: org.ID,
@@ -453,6 +462,11 @@ func TestApplicationNameLength_MigrationBoundaries(t *testing.T) {
 		})
 		if err != nil || fetchedApp.Name != name256Str {
 			t.Fatalf("app should still exist after failed down migration: %v", err)
+		}
+
+		// A refused rollback leaves the schema usable for a normal startup migrate.
+		if err := s.Migrate(ctx); err != nil {
+			t.Fatalf("migrate after refused down migration: %v", err)
 		}
 	})
 }
@@ -553,5 +567,123 @@ func TestApplicationNameLength_PostgresConstraint(t *testing.T) {
 	}
 	if strings.Contains(def, "{3,255}") || strings.Contains(def, "{3,256}") {
 		t.Fatalf("expected character-set + length constraint, not a regex repetition quantifier: %s", def)
+	}
+}
+
+func TestApplicationNameLength_PostgresRollbackRefusal(t *testing.T) {
+	url := testdb.OpenStore(t, "application_name_length")
+	ctx := context.Background()
+	s, err := Open(ctx, url)
+	if err != nil {
+		t.Fatalf("failed to open test store: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = s.Migrate(context.Background())
+		_ = s.Truncate(context.Background())
+		s.Close()
+	})
+	if err := s.Migrate(ctx); err != nil {
+		t.Fatalf("failed to migrate test store: %v", err)
+	}
+	if err := s.Truncate(ctx); err != nil {
+		t.Fatalf("failed to reset test store: %v", err)
+	}
+
+	org, err := s.Queries().CreateOrganisation(ctx, "pg_name_len_down_refusal_org")
+	if err != nil {
+		t.Fatalf("create org: %v", err)
+	}
+	name256 := strings.Repeat("a", 256)
+	if _, err := s.Queries().CreateApplication(ctx, gen.CreateApplicationParams{
+		OrganisationID: org.ID,
+		Name:           name256,
+		Settings:       []byte(`{}`),
+	}); err != nil {
+		t.Fatalf("create app with 256-char name: %v", err)
+	}
+
+	// Rolling back across migration 0010 must be refused before golang-migrate
+	// runs the SQL down migration, so the schema stays clean at version 10.
+	if err := s.MigrateDown(ctx, 1); err == nil {
+		t.Fatal("expected down migration to refuse with 256-char name present, got nil")
+	}
+
+	v, dirty, err := s.MigrateVersion(ctx)
+	if err != nil {
+		t.Fatalf("get version after refused down migration: %v", err)
+	}
+	if v != 10 || dirty {
+		t.Fatalf("expected version 10 clean after refused down migration, got version %d dirty=%v", v, dirty)
+	}
+
+	fetchedApp, err := s.Queries().GetApplicationByName(ctx, gen.GetApplicationByNameParams{
+		OrganisationID: org.ID,
+		Name:           name256,
+	})
+	if err != nil || fetchedApp.Name != name256 {
+		t.Fatalf("app should still exist after refused down migration: %v", err)
+	}
+}
+
+func TestApplicationNameLength_PostgresRollbackWithLegacyNames(t *testing.T) {
+	url := testdb.OpenStore(t, "application_name_length")
+	ctx := context.Background()
+	s, err := Open(ctx, url)
+	if err != nil {
+		t.Fatalf("failed to open test store: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = s.Migrate(context.Background())
+		_ = s.Truncate(context.Background())
+		s.Close()
+	})
+	if err := s.Migrate(ctx); err != nil {
+		t.Fatalf("failed to migrate test store: %v", err)
+	}
+	if err := s.Truncate(ctx); err != nil {
+		t.Fatalf("failed to reset test store: %v", err)
+	}
+
+	org, err := s.Queries().CreateOrganisation(ctx, "pg_name_len_down_legacy_org")
+	if err != nil {
+		t.Fatalf("create org: %v", err)
+	}
+	name255 := strings.Repeat("b", 255)
+	if _, err := s.Queries().CreateApplication(ctx, gen.CreateApplicationParams{
+		OrganisationID: org.ID,
+		Name:           name255,
+		Settings:       []byte(`{}`),
+	}); err != nil {
+		t.Fatalf("create app with 255-char name: %v", err)
+	}
+
+	if err := s.MigrateDown(ctx, 1); err != nil {
+		t.Fatalf("migrate down with names <=255: %v", err)
+	}
+	v, dirty, err := s.MigrateVersion(ctx)
+	if err != nil {
+		t.Fatalf("get version after down: %v", err)
+	}
+	if v != 9 || dirty {
+		t.Fatalf("expected version 9 clean after down, got version %d dirty=%v", v, dirty)
+	}
+
+	if err := s.Migrate(ctx); err != nil {
+		t.Fatalf("migrate back up: %v", err)
+	}
+	v, dirty, err = s.MigrateVersion(ctx)
+	if err != nil {
+		t.Fatalf("get version after up: %v", err)
+	}
+	if v != 10 || dirty {
+		t.Fatalf("expected version 10 clean after up, got version %d dirty=%v", v, dirty)
+	}
+
+	fetchedApp, err := s.Queries().GetApplicationByName(ctx, gen.GetApplicationByNameParams{
+		OrganisationID: org.ID,
+		Name:           name255,
+	})
+	if err != nil || fetchedApp.Name != name255 {
+		t.Fatalf("app should survive migration round-trip: %v", err)
 	}
 }
