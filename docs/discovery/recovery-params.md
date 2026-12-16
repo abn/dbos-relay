@@ -27,7 +27,7 @@ Every specification in this document is cited from permitted sources:
     `https://docs.dbos.dev/production/retention` (fetched 2026-09-08)
 
 * **Conductor OpenAPI specification**:
-  * Vendored contract: `api/spec/openapi.json` (SHA256: `b5dc31eb29686a84fe0390a7446b5acdbc0dd05846cc94a746de649b92880722`)
+  * Vendored contract: `api/spec/openapi.json` (checksums in `api/spec/PROVENANCE.md`)
   * Schemas: `Application`, `PatchAppInputBody`, `PutAppInputBody`, `Executor`
   * Operations: `updateApp` (`PATCH /v2/orgs/{orgName}/apps/{appName}`),
     `getApp` (`GET /v2/orgs/{orgName}/apps/{appName}`),

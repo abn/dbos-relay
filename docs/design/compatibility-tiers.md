@@ -24,3 +24,13 @@ and a gate opens on a demonstration with captured output.
 The tiers are also the milestone plan. A tier is never partially claimed. If
 the acceptance condition has not been demonstrated, the tier is open, however
 much of its code exists.
+
+## Status
+
+The tiers are capability gates, not a commitment to track Conductor operation
+by operation. [ADR 0016](../adr/0016-relay-owned-api-contract.md) makes Relay's
+own API contract authoritative and treats Conductor HTTP and WebSocket
+compatibility as a bounded layer for supported clients. The frozen subset,
+Relay's extensions, and the documented divergences are in the [Relay API
+contract](relay-api-contract.md). A tier gate is proved through that
+compatibility surface; it does not claim every upstream operation.

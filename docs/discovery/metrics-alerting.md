@@ -22,7 +22,7 @@ All specifications in this document are derived from permitted public sources:
   * Alerting guide: `https://docs.dbos.dev/production/alerting` (confirmed 2026-09-08)
   * Self-hosting Conductor guide: `https://docs.dbos.dev/production/hosting-conductor` (confirmed 2026-09-08)
 * **Vendored Conductor OpenAPI Specification**:
-  * Specification file: `api/spec/openapi.json` (OpenAPI 3.1.0, SHA256: `b5dc31eb29686a84fe0390a7446b5acdbc0dd05846cc94a746de649b92880722`)
+  * Specification file: `api/spec/openapi.json` (OpenAPI 3.1.0; checksums in `api/spec/PROVENANCE.md`)
   * Schemas: `Metric` (`#/components/schemas/Metric`), `AlertingRule` (`#/components/schemas/AlertingRule`), `CreateAlertInputBody` (`#/components/schemas/CreateAlertInputBody`)
   * Paths: `#/paths/~1v2~1orgs~1{orgName}~1apps~1{appName}~1metrics`, `#/paths/~1v2~1orgs~1{orgName}~1apps~1{appName}~1alerting-rules`, `#/paths/~1v2~1orgs~1{orgName}~1apps~1{appName}~1alerting-rules~1{ruleId}`
 * **DBOS Transact SDKs**:

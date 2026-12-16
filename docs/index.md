@@ -39,6 +39,7 @@ and operational usage of Relay.
 * [Database access](usage/access.md) - least-privilege roles for Direct mode application databases
 * [Payload portability](usage/portability.md) - serializers, external objects, and archiving boundaries
 * [Unsupported surfaces](usage/unsupported.md) - what Relay does not implement and how missing routes respond
+* [Upgrading to schema generation 142](usage/upgrading.md) - the operator journey for the application and Relay databases
 
 ## Testing
 
