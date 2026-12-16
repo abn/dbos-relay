@@ -35,6 +35,10 @@ and operational usage of Relay.
 * [Rollback procedures](usage/rollback.md) - control-plane migration rollback and Direct cutover recovery
 * [Conformance testing](usage/conformance.md) - run the automated Conductor conformance test suite
 * [Supported SDKs](usage/supported-sdks.md) - the Attached mode ceiling and the Direct mode schema window
+* [Support](usage/support.md) - community support, security reporting, and supported versions
+* [Database access](usage/access.md) - least-privilege roles for Direct mode application databases
+* [Payload portability](usage/portability.md) - serializers, external objects, and archiving boundaries
+* [Unsupported surfaces](usage/unsupported.md) - what Relay does not implement and how missing routes respond
 
 ## Testing
 

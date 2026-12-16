@@ -14,3 +14,7 @@ How to run and operate Relay.
 * [Production hardening](hardening.md) - TLS termination and reverse proxy security
 * [Conformance testing](conformance.md) - run the automated Conductor conformance test suite
 * [Supported SDKs](supported-sdks.md) - the Attached mode ceiling, the Direct mode schema window, and the checks for each
+* [Support](support.md) - community support, security reporting, and supported versions
+* [Database access](access.md) - least-privilege roles and credentials for Direct mode application databases
+* [Payload portability](portability.md) - stored serializers, external objects, and archiving boundaries
+* [Unsupported surfaces](unsupported.md) - missing routes, executor-only operations, and enterprise gaps
