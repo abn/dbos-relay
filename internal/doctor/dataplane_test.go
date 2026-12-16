@@ -20,7 +20,7 @@ func TestAddSchemaCheckWindow(t *testing.T) {
 	}
 	for _, tc := range testCases {
 		report := &Report{}
-		addSchemaCheck(report, resolvedApp{Name: "orders"}, &schemaCapture{current: tc.version, seen: true})
+		addSchemaCheck(report, resolvedApp{Name: "orders"}, tc.version, true)
 		check := findCheck(t, report, "direct.schema[orders]")
 		if check.Status != tc.want {
 			t.Errorf("version %d status = %s, want %s (detail: %s)", tc.version, check.Status, tc.want, check.Detail)
@@ -30,7 +30,8 @@ func TestAddSchemaCheckWindow(t *testing.T) {
 
 func TestAddSchemaCheckUnknownVersionWarns(t *testing.T) {
 	report := &Report{}
-	addSchemaCheck(report, resolvedApp{Name: "orders"}, &schemaCapture{})
+	// The version remains unobserved.
+	addSchemaCheck(report, resolvedApp{Name: "orders"}, 0, false)
 	check := findCheck(t, report, "direct.schema[orders]")
 	if check.Status != StatusWarn {
 		t.Fatalf("status = %s, want WARN", check.Status)

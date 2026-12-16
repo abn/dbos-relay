@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgtype"
 
+	"github.com/abn/relay/internal/dataplane"
 	"github.com/abn/relay/internal/liveness"
 	"github.com/abn/relay/internal/protocol"
 	"github.com/abn/relay/internal/store/gen"
@@ -427,4 +428,135 @@ func TestRecoverDeadExecutor_DirectPendingStopsDeletion(t *testing.T) {
 	if direct.lastCheckVersion != "" {
 		t.Fatalf("pending check must be version-agnostic, got version %q", direct.lastCheckVersion)
 	}
+}
+
+func TestRecoverDeadExecutor_DirectSchemaRefusalIsTerminal(t *testing.T) {
+	appID := pgtype.UUID{Bytes: [16]byte{1}, Valid: true}
+
+	// Peer finder that would be called on fallback; must NOT be called.
+	finder := &mockPeerFinder{err: errors.New("peer finder should not be called")}
+	transport := &mockTransport{}
+	direct := &mockDirectRecovery{has: true, err: dataplane.ErrUnsupportedSchema}
+	d := liveness.NewRecoveryDispatcher(finder, transport, &mockDeleter{}, liveness.DispatcherOptions{})
+	d.SetDirectRecovery(direct)
+
+	err := d.RecoverDeadExecutor(context.Background(), appID, "exec-dead", "v1")
+	if err == nil {
+		t.Fatal("expected error for schema-refused recovery")
+	}
+	if !errors.Is(err, dataplane.ErrUnsupportedSchema) {
+		t.Fatalf("expected error to wrap ErrUnsupportedSchema, got: %v", err)
+	}
+	if !errors.Is(err, liveness.ErrRecoveryFailed) {
+		t.Fatalf("expected error to wrap ErrRecoveryFailed, got: %v", err)
+	}
+	if direct.calls != 1 {
+		t.Fatalf("expected one direct recovery call, got %d", direct.calls)
+	}
+	if len(transport.calls) != 0 {
+		t.Fatalf("peer fallback must not be attempted for schema refusal, got calls: %v", transport.calls)
+	}
+}
+
+type mockSchemaClient struct {
+	version       int64
+	seen          bool
+	recoverCalled bool
+}
+
+func (m *mockSchemaClient) Dispatch(ctx context.Context, msg protocol.Message) (protocol.Message, error) {
+	return nil, errors.New("unexpected Dispatch")
+}
+
+func (m *mockSchemaClient) GetEvent(ctx context.Context, workflowID, key string) (dataplane.WorkflowEvent, error) {
+	return dataplane.WorkflowEvent{}, errors.New("unexpected GetEvent")
+}
+
+func (m *mockSchemaClient) Enqueue(ctx context.Context, input dataplane.EnqueueWorkflowInput) (dataplane.EnqueueWorkflowResult, error) {
+	return dataplane.EnqueueWorkflowResult{}, errors.New("unexpected Enqueue")
+}
+
+func (m *mockSchemaClient) Send(ctx context.Context, input dataplane.SendWorkflowMessageInput) error {
+	return errors.New("unexpected Send")
+}
+
+func (m *mockSchemaClient) Recover(ctx context.Context, executorIDs []string, appVersion string) ([]string, error) {
+	m.recoverCalled = true
+	return nil, errors.New("Recover must not be called")
+}
+
+func (m *mockSchemaClient) HasPendingWorkflows(ctx context.Context, executorID, appVersion string) (bool, error) {
+	return false, nil
+}
+
+func (m *mockSchemaClient) Close() error { return nil }
+
+func (m *mockSchemaClient) SchemaVersion() (int64, bool) {
+	return m.version, m.seen
+}
+
+func TestRecoverDeadExecutor_ReadOnlyDirectSchemaGuard(t *testing.T) {
+	appID := pgtype.UUID{Bytes: [16]byte{2}, Valid: true}
+	ctx := context.Background()
+
+	newDispatcher := func(t *testing.T, client *mockSchemaClient, finder *mockPeerFinder, transport *mockTransport) *liveness.RecoveryDispatcher {
+		t.Helper()
+		mgr := dataplane.NewManager(func(cfg dataplane.AppConfig) (dataplane.Client, error) {
+			return client, nil
+		})
+		if err := mgr.RegisterApp(dataplane.AppConfig{
+			ApplicationID: appID,
+			DatabaseURL:   "postgres://localhost:5432/test",
+			Mode:          dataplane.ModeRead,
+			Integration:   dataplane.IntegrationDirect,
+		}); err != nil {
+			t.Fatalf("RegisterApp failed: %v", err)
+		}
+		t.Cleanup(func() { _ = mgr.Close() })
+		d := liveness.NewRecoveryDispatcher(finder, transport, &mockDeleter{}, liveness.DispatcherOptions{})
+		d.SetDirectRecovery(liveness.NewDataPlaneRecovery(mgr))
+		return d
+	}
+
+	t.Run("read-only unsupported schema is terminal", func(t *testing.T) {
+		client := &mockSchemaClient{version: 131, seen: true}
+		finder := &mockPeerFinder{err: errors.New("peer finder should not be called")}
+		transport := &mockTransport{}
+		d := newDispatcher(t, client, finder, transport)
+
+		err := d.RecoverDeadExecutor(ctx, appID, "exec-dead", "v1")
+		if !errors.Is(err, dataplane.ErrUnsupportedSchema) {
+			t.Fatalf("expected ErrUnsupportedSchema, got %v", err)
+		}
+		if !errors.Is(err, liveness.ErrRecoveryFailed) {
+			t.Fatalf("expected ErrRecoveryFailed, got %v", err)
+		}
+		if client.recoverCalled {
+			t.Fatal("schema refusal must not call client.Recover")
+		}
+		if len(transport.calls) != 0 {
+			t.Fatalf("peer fallback must not be attempted for schema refusal, got calls: %v", transport.calls)
+		}
+	})
+
+	t.Run("read-only supported schema still falls back to peer", func(t *testing.T) {
+		client := &mockSchemaClient{version: 125, seen: true}
+		finder := &mockPeerFinder{peers: []liveness.Peer{
+			{AppID: appID, ExecutorID: "peer", ApplicationVersion: "v1"},
+		}}
+		transport := &mockTransport{responses: map[string]*protocol.RecoveryResponse{
+			"peer": {Success: true},
+		}}
+		d := newDispatcher(t, client, finder, transport)
+
+		if err := d.RecoverDeadExecutor(ctx, appID, "exec-dead", "v1"); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if client.recoverCalled {
+			t.Fatal("read-only manager must not call client.Recover")
+		}
+		if len(transport.calls) != 1 || transport.calls[0] != "peer" {
+			t.Fatalf("expected peer fallback for read-only supported schema, got %v", transport.calls)
+		}
+	})
 }

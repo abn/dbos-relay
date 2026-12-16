@@ -1250,3 +1250,114 @@ func TestGetWorkflowEvent_Routing(t *testing.T) {
 		}
 	})
 }
+
+func TestDispatch_DirectSchemaGuardIsTerminal(t *testing.T) {
+	hubCalled := false
+	r := directTestRouter(t, dataplane.IntegrationDirect,
+		func(ctx context.Context, appID pgtype.UUID, msg protocol.Message) (protocol.Message, error) {
+			return nil, dataplane.ErrUnsupportedSchema
+		},
+		func(ctx context.Context, appID pgtype.UUID, msg protocol.Message) (protocol.Message, error) {
+			hubCalled = true
+			return &protocol.CancelWorkflowResponse{Success: true}, nil
+		},
+	)
+	_, err := r.Dispatch(context.Background(), "acme", "billing", &protocol.CancelWorkflowRequest{
+		Envelope:   protocol.Envelope{Type: protocol.MessageTypeCancel, RequestID: "cancel"},
+		WorkflowID: "wf-1",
+	})
+	if !errors.Is(err, router.ErrUnsupportedSchema) {
+		t.Fatalf("expected ErrUnsupportedSchema, got %v", err)
+	}
+	if hubCalled {
+		t.Fatal("schema-guarded mutation must not fall through to the executor")
+	}
+}
+
+func TestDispatch_DirectSchemaGuardReadsAllowed(t *testing.T) {
+	hubCalled := false
+	r := directTestRouter(t, dataplane.IntegrationDirect,
+		func(ctx context.Context, appID pgtype.UUID, msg protocol.Message) (protocol.Message, error) {
+			// Schema guard passes for reads; the mock returns success.
+			return &protocol.ListWorkflowsResponse{Envelope: protocol.Envelope{Type: protocol.MessageTypeListWorkflows, RequestID: "req"}}, nil
+		},
+		func(ctx context.Context, appID pgtype.UUID, msg protocol.Message) (protocol.Message, error) {
+			hubCalled = true
+			return nil, nil
+		},
+	)
+	got, err := r.Dispatch(context.Background(), "acme", "billing", &protocol.ListWorkflowsRequest{
+		Envelope: protocol.Envelope{Type: protocol.MessageTypeListWorkflows, RequestID: "req"},
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got == nil {
+		t.Fatal("expected a response for a read on unsupported schema")
+	}
+	if hubCalled {
+		t.Fatal("read should be served by data-plane, not hub")
+	}
+}
+
+func TestWriteOperations_SchemaGuard(t *testing.T) {
+	orgID := testUUID(1)
+	appID := testUUID(2)
+
+	store := &mockStore{
+		getOrgFunc: func(ctx context.Context, name string) (gen.Organisation, error) {
+			return gen.Organisation{ID: orgID, Name: name}, nil
+		},
+		getAppFunc: func(ctx context.Context, arg gen.GetApplicationByNameParams) (gen.Application, error) {
+			return gen.Application{ID: appID, OrganisationID: orgID, Name: arg.Name}, nil
+		},
+	}
+	hub := &mockDispatcher{
+		dispatchFunc: func(ctx context.Context, id pgtype.UUID, msg protocol.Message) (protocol.Message, error) {
+			t.Fatal("write operations must not be retried over an executor socket")
+			return nil, nil
+		},
+	}
+
+	t.Run("direct enqueue schema guard", func(t *testing.T) {
+		dp := &mockDataPlaneManager{
+			hasDataPlane: true,
+			integration:  dataplane.IntegrationDirect,
+			onEnqueue: func(ctx context.Context, id pgtype.UUID, input dataplane.EnqueueWorkflowInput) (dataplane.EnqueueWorkflowResult, error) {
+				return dataplane.EnqueueWorkflowResult{}, dataplane.ErrUnsupportedSchema
+			},
+		}
+		r := router.New(store, hub)
+		r.SetDataPlane(dp)
+
+		_, err := r.EnqueueWorkflow(context.Background(), "my-org", "my-app", dataplane.EnqueueWorkflowInput{
+			WorkflowName: "orders",
+			QueueName:    "orders-q",
+			Payload:      []byte(`{"order":42}`),
+		})
+		if !errors.Is(err, router.ErrUnsupportedSchema) {
+			t.Fatalf("expected ErrUnsupportedSchema, got %v", err)
+		}
+	})
+
+	t.Run("direct send schema guard", func(t *testing.T) {
+		dp := &mockDataPlaneManager{
+			hasDataPlane: true,
+			integration:  dataplane.IntegrationDirect,
+			onSend: func(ctx context.Context, id pgtype.UUID, input dataplane.SendWorkflowMessageInput) error {
+				return dataplane.ErrUnsupportedSchema
+			},
+		}
+		r := router.New(store, hub)
+		r.SetDataPlane(dp)
+
+		err := r.SendWorkflowMessage(context.Background(), "my-org", "my-app", dataplane.SendWorkflowMessageInput{
+			DestinationID: "wf-1",
+			Topic:         "orders",
+			Payload:       []byte(`{"status": "ready"}`),
+		})
+		if !errors.Is(err, router.ErrUnsupportedSchema) {
+			t.Fatalf("expected ErrUnsupportedSchema, got %v", err)
+		}
+	})
+}

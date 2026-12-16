@@ -49,6 +49,8 @@ func RouterErrorToModel(err error) (int, gen.ErrorModel) {
 		return http.StatusServiceUnavailable, MakeErrorModel(http.StatusServiceUnavailable, "Service Unavailable", "data-plane unavailable")
 	case errors.Is(err, router.ErrReadOnlyMode):
 		return http.StatusForbidden, MakeErrorModel(http.StatusForbidden, "Forbidden", err.Error())
+	case errors.Is(err, router.ErrUnsupportedSchema):
+		return http.StatusConflict, MakeErrorModel(http.StatusConflict, "Conflict", err.Error())
 	default:
 		return http.StatusInternalServerError, MakeErrorModel(http.StatusInternalServerError, "Internal Server Error", err.Error())
 	}

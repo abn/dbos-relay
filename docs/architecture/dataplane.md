@@ -45,8 +45,11 @@ Direct database access is governed by strict architectural boundaries:
   covering the first post-split releases (Go `v1.7.0`, Python `3.3.0`,
   TypeScript `5.3.0`) and the current releases (Go `v1.8.0`, Python `3.4.0`,
   TypeScript `5.4.0`). A schema below 123 is refused; use Attached mode.
-  Java `1.2.0` is the Attached ceiling at schema 114; later Java releases are
-  post-split and unsupported.
+  Schemas newer than 125 (126 and above) are tolerated for reads but Direct
+  mutations fail closed with HTTP 409 Conflict on HTTP routes until the window
+  is expanded. Liveness recovery also fails closed for unsupported schemas and
+  does not fall back to executor recovery. Java `1.2.0` is the Attached ceiling
+  at schema 114; later Java releases are post-split and unsupported.
 * **Supported operations**: workflow queries, steps, aggregates, cancel, resume,
   fork, rewind, delete, schedules, queues, application versions, and recovery.
   Workflow event, notification, and stream listings, export and import, metrics

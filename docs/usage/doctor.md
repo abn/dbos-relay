@@ -68,7 +68,7 @@ Flags:
 | `manifest.load` | The declarative manifest parses and validates. |
 | `data-plane.manifest[app]` | The application is declared and provisioned, and its connection resolves. |
 | `data-plane.connectivity[app]` | The official MIT Go client can connect to the application system database without migrating it. |
-| `direct.schema[app]` | The application system database is inside the Direct mode schema window 123 through 125. |
+| `direct.schema[app]` | The application system database is inside the Direct mode schema window 123 through 125. A schema above 125 triggers a warning; mutations fail closed until the window is expanded. The schema version is captured at client initialization; a Relay restart is required after an application schema migration. |
 | `data-plane.read[app]` | A bounded workflow read succeeds through the SDK client. |
 | `data-plane.write[app]` | Read-write permission is either not required or reported as skipped because no non-destructive write probe exists. |
 | `schedules[app]` | Schedule names are unique and schedule ownership matches the application. |

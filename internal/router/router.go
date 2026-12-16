@@ -27,6 +27,7 @@ var (
 	ErrDataPlaneUnavailable = errors.New("data-plane unavailable")
 	ErrEventNotFound        = errors.New("workflow event not found")
 	ErrReadOnlyMode         = dataplane.ErrReadOnlyMode
+	ErrUnsupportedSchema    = dataplane.ErrUnsupportedSchema
 )
 
 type AppResolver interface {
@@ -148,6 +149,8 @@ func (r *DefaultRouter) Dispatch(ctx context.Context, orgName, appName string, m
 		switch {
 		case errors.Is(dpErr, dataplane.ErrReadOnlyMode):
 			return nil, fmt.Errorf("%w: %w", ErrReadOnlyMode, dpErr)
+		case errors.Is(dpErr, dataplane.ErrUnsupportedSchema):
+			return nil, dpErr
 		case errors.Is(dpErr, dataplane.ErrUnsupportedOperation):
 			// Fall through to the executor.
 		case dataplane.IsMutating(msg.GetMessageType()):
@@ -404,6 +407,8 @@ func mapWriteError(err error) error {
 	switch {
 	case errors.Is(err, dataplane.ErrReadOnlyMode):
 		return fmt.Errorf("%w: %w", ErrReadOnlyMode, err)
+	case errors.Is(err, dataplane.ErrUnsupportedSchema):
+		return err
 	case errors.Is(err, dataplane.ErrUnsupportedOperation):
 		return fmt.Errorf("%w: %w", ErrOperationUnsupported, err)
 	case errors.Is(err, context.DeadlineExceeded):
@@ -430,6 +435,9 @@ func dataPlaneFailure(msg protocol.Message, dpErr error) (protocol.Message, erro
 			return nil, fmt.Errorf("%w: %s", ErrNoLiveExecutor, reason)
 		}
 		return nil, fmt.Errorf("%w: %w", ErrNoLiveExecutor, dpErr)
+	}
+	if errors.Is(dpErr, dataplane.ErrUnsupportedSchema) {
+		return nil, dpErr
 	}
 	if errors.Is(dpErr, dataplane.ErrReadOnlyMode) {
 		return nil, fmt.Errorf("%w: %w", ErrReadOnlyMode, dpErr)

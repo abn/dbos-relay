@@ -17,6 +17,7 @@ var (
 	ErrNoDataPlaneConfigured = errors.New("no data-plane configured for application")
 	ErrReadOnlyMode          = errors.New("data-plane is in read-only mode")
 	ErrUnsupportedOperation  = errors.New("operation not supported by data-plane")
+	ErrUnsupportedSchema     = errors.New("direct mutations are not supported for this schema version")
 	ErrEventNotFound         = errors.New("workflow event not found")
 )
 
