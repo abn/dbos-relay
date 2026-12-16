@@ -538,6 +538,159 @@ func TestManager_CloseShutsDownClients(t *testing.T) {
 	}
 }
 
+type schemaMockClient struct {
+	*mockClient
+	version int64
+	seen    bool
+}
+
+func (m *schemaMockClient) SchemaVersion() (int64, bool) {
+	return m.version, m.seen
+}
+
+func TestManager_SchemaGuardPrecedesReadOnlyGate(t *testing.T) {
+	appID := pgtype.UUID{Bytes: [16]byte{40, 1, 1}, Valid: true}
+	ctx := context.Background()
+
+	newManager := func(t *testing.T, version int64, seen bool) (*dataplane.DefaultManager, *schemaMockClient, *int) {
+		t.Helper()
+		recoverCalls := 0
+		base := &mockClient{
+			onRecover: func(ctx context.Context, executorIDs []string, appVersion string) ([]string, error) {
+				recoverCalls++
+				return []string{"wf-1"}, nil
+			},
+			onDispatch: func(ctx context.Context, msg protocol.Message) (protocol.Message, error) {
+				return &protocol.CancelWorkflowResponse{Success: true}, nil
+			},
+		}
+		client := &schemaMockClient{mockClient: base, version: version, seen: seen}
+		mgr := dataplane.NewManager(func(cfg dataplane.AppConfig) (dataplane.Client, error) {
+			return client, nil
+		})
+		if err := mgr.RegisterApp(dataplane.AppConfig{
+			ApplicationID: appID,
+			DatabaseURL:   "postgres://localhost:5432/test",
+			Mode:          dataplane.ModeRead,
+			Integration:   dataplane.IntegrationDirect,
+		}); err != nil {
+			t.Fatalf("RegisterApp failed: %v", err)
+		}
+		t.Cleanup(func() { _ = mgr.Close() })
+		return mgr, client, &recoverCalls
+	}
+
+	mutations := []struct {
+		name string
+		run  func(ctx context.Context, mgr *dataplane.DefaultManager) error
+	}{
+		{
+			name: "dispatch cancel",
+			run: func(ctx context.Context, mgr *dataplane.DefaultManager) error {
+				_, err := mgr.Dispatch(ctx, appID, &protocol.CancelWorkflowRequest{
+					Envelope:   protocol.Envelope{Type: protocol.MessageTypeCancel, RequestID: "1"},
+					WorkflowID: "wf-1",
+				})
+				return err
+			},
+		},
+		{
+			name: "enqueue",
+			run: func(ctx context.Context, mgr *dataplane.DefaultManager) error {
+				_, err := mgr.Enqueue(ctx, appID, dataplane.EnqueueWorkflowInput{
+					WorkflowName: "test",
+					QueueName:    "test-q",
+					Payload:      []byte(`{"x":1}`),
+				})
+				return err
+			},
+		},
+		{
+			name: "send",
+			run: func(ctx context.Context, mgr *dataplane.DefaultManager) error {
+				return mgr.Send(ctx, appID, dataplane.SendWorkflowMessageInput{
+					DestinationID: "wf-1",
+					Topic:         "test",
+					Payload:       []byte(`{"x":1}`),
+				})
+			},
+		},
+		{
+			name: "recover",
+			run: func(ctx context.Context, mgr *dataplane.DefaultManager) error {
+				_, err := mgr.Recover(ctx, appID, []string{"exec-1"}, "v1")
+				return err
+			},
+		},
+	}
+
+	for _, tc := range mutations {
+		t.Run(tc.name+" unsupported schema refused before read-only", func(t *testing.T) {
+			mgr, _, recoverCalls := newManager(t, 131, true)
+			err := tc.run(ctx, mgr)
+			if !errors.Is(err, dataplane.ErrUnsupportedSchema) {
+				t.Fatalf("expected ErrUnsupportedSchema, got %v", err)
+			}
+			if *recoverCalls != 0 {
+				t.Fatalf("refused recover must not reach client, got %d calls", *recoverCalls)
+			}
+		})
+		t.Run(tc.name+" unknown schema refused before read-only", func(t *testing.T) {
+			mgr, _, recoverCalls := newManager(t, 0, false)
+			err := tc.run(ctx, mgr)
+			if !errors.Is(err, dataplane.ErrUnsupportedSchema) {
+				t.Fatalf("expected ErrUnsupportedSchema, got %v", err)
+			}
+			if *recoverCalls != 0 {
+				t.Fatalf("refused recover must not reach client, got %d calls", *recoverCalls)
+			}
+		})
+		t.Run(tc.name+" supported schema keeps read-only refusal", func(t *testing.T) {
+			mgr, _, recoverCalls := newManager(t, 125, true)
+			err := tc.run(ctx, mgr)
+			if !errors.Is(err, dataplane.ErrReadOnlyMode) {
+				t.Fatalf("expected ErrReadOnlyMode, got %v", err)
+			}
+			if *recoverCalls != 0 {
+				t.Fatalf("read-only recover must not reach client, got %d calls", *recoverCalls)
+			}
+		})
+	}
+}
+
+func TestManager_UndispatchedMutationNotSchemaGuarded(t *testing.T) {
+	appID := pgtype.UUID{Bytes: [16]byte{40, 2, 1}, Valid: true}
+	base := &mockClient{
+		onDispatch: func(ctx context.Context, msg protocol.Message) (protocol.Message, error) {
+			return nil, dataplane.ErrUnsupportedOperation
+		},
+	}
+	client := &schemaMockClient{mockClient: base, version: 131, seen: true}
+	mgr := dataplane.NewManager(func(cfg dataplane.AppConfig) (dataplane.Client, error) {
+		return client, nil
+	})
+	if err := mgr.RegisterApp(dataplane.AppConfig{
+		ApplicationID: appID,
+		DatabaseURL:   "postgres://localhost:5432/test",
+		Mode:          dataplane.ModeReadWrite,
+		Integration:   dataplane.IntegrationDirect,
+	}); err != nil {
+		t.Fatalf("RegisterApp failed: %v", err)
+	}
+	defer func() { _ = mgr.Close() }()
+
+	_, err := mgr.Dispatch(context.Background(), appID, &protocol.ForkFromFailureRequest{
+		Envelope: protocol.Envelope{Type: protocol.MessageTypeForkFromFailure, RequestID: "1"},
+		Body:     protocol.ForkFromFailureRequestBody{WorkflowIDs: []string{"wf-1"}},
+	})
+	if !errors.Is(err, dataplane.ErrUnsupportedOperation) {
+		t.Fatalf("expected ErrUnsupportedOperation, got %v", err)
+	}
+	if errors.Is(err, dataplane.ErrUnsupportedSchema) {
+		t.Fatalf("undispatched mutation must not be schema-guarded: %v", err)
+	}
+}
+
 func TestManager_IntegrationDefaultsAndRecovery(t *testing.T) {
 	appID := pgtype.UUID{Bytes: [16]byte{9, 9, 9}, Valid: true}
 	mock := &mockClient{

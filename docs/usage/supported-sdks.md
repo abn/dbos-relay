@@ -56,7 +56,9 @@ cohorts are covered: schema 123 (Go `v1.7.0`, Python `3.3.0`, TypeScript
 `5.3.0`) and schema 125 (Go `v1.8.0`, Python `3.4.0`, TypeScript `5.4.0`).
 Newer schemas are tolerated by the client's migration check until the pin is
 raised, but they are not claimed as tested. A schema below 123 is refused and
-the application uses Attached mode.
+the application uses Attached mode. Relay fails Direct mutations closed with
+HTTP 409 Conflict when the schema is newer than 125 (126 and above) or its
+version cannot be confirmed; reads remain available.
 
 ## Latest upstream releases
 
@@ -104,6 +106,16 @@ Relay's Direct mode is tested against schema 123 and 125 only. Schemas 130,
 client's migration check tolerates newer schemas, but Relay does not promise
 compatibility with them. Raising the Direct window requires new schema
 fixtures, conformance cells, and a separate ADR.
+
+For schemas newer than 125 (126 and above), Relay fails Direct mutations
+closed with HTTP 409 Conflict on HTTP routes, including retention PATCH and
+latest-version updates. A refused update does not persist control-plane
+settings. The error message states the observed schema version and the
+operation that was refused. Reads remain available on any schema the client
+accepts. Liveness recovery also fails closed for unsupported schemas and does
+not fall back to executor recovery. Newer schema generations are unverified:
+Relay does not claim compatibility with them, and the guard prevents mutating
+an application database whose semantics Relay has not tested.
 
 ## Why the Attached ceiling exists
 

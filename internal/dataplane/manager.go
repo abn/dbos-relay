@@ -226,6 +226,24 @@ func (m *DefaultManager) getOrInitClient(appID pgtype.UUID) (Client, AppConfig, 
 	return client, cfg, nil
 }
 
+// schemaVersionReporter is implemented by clients that know the schema
+// version observed when they connected.
+type schemaVersionReporter interface {
+	SchemaVersion() (int64, bool)
+}
+
+// checkSchemaEligibility runs the schema guard before the read-only gate so an
+// unsupported or unknown schema is refused as ErrUnsupportedSchema even when
+// the application is configured read-only.
+func checkSchemaEligibility(client Client, operation string) error {
+	reporter, ok := client.(schemaVersionReporter)
+	if !ok {
+		return nil
+	}
+	version, seen := reporter.SchemaVersion()
+	return newSchemaGuardPolicy(version, seen).refusalError(operation)
+}
+
 // Dispatch routes an operation through the application's data-plane connection.
 func (m *DefaultManager) Dispatch(ctx context.Context, appID pgtype.UUID, msg protocol.Message) (protocol.Message, error) {
 	client, cfg, err := m.getOrInitClient(appID)
@@ -233,9 +251,18 @@ func (m *DefaultManager) Dispatch(ctx context.Context, appID pgtype.UUID, msg pr
 		return nil, err
 	}
 
-	// Verify permission if this is a mutating operation
-	if isMutatingMessage(msg.GetMessageType()) && cfg.Mode != ModeReadWrite {
-		return nil, ErrReadOnlyMode
+	// Verify schema eligibility and permission if this is a mutating operation.
+	// The schema guard only applies to message types Dispatch executes against
+	// the database; other mutating types fall through to a live executor.
+	if isMutatingMessage(msg.GetMessageType()) {
+		if isDirectDatabaseMutation(msg.GetMessageType()) {
+			if err := checkSchemaEligibility(client, string(msg.GetMessageType())); err != nil {
+				return nil, err
+			}
+		}
+		if cfg.Mode != ModeReadWrite {
+			return nil, ErrReadOnlyMode
+		}
 	}
 
 	// Apply statement timeout if configured
@@ -272,6 +299,9 @@ func (m *DefaultManager) Enqueue(ctx context.Context, appID pgtype.UUID, input E
 	if err != nil {
 		return EnqueueWorkflowResult{}, err
 	}
+	if err := checkSchemaEligibility(client, "enqueue"); err != nil {
+		return EnqueueWorkflowResult{}, err
+	}
 	if cfg.Mode != ModeReadWrite {
 		return EnqueueWorkflowResult{}, ErrReadOnlyMode
 	}
@@ -289,6 +319,9 @@ func (m *DefaultManager) Enqueue(ctx context.Context, appID pgtype.UUID, input E
 func (m *DefaultManager) Send(ctx context.Context, appID pgtype.UUID, input SendWorkflowMessageInput) error {
 	client, cfg, err := m.getOrInitClient(appID)
 	if err != nil {
+		return err
+	}
+	if err := checkSchemaEligibility(client, "send"); err != nil {
 		return err
 	}
 	if cfg.Mode != ModeReadWrite {
@@ -309,6 +342,9 @@ func (m *DefaultManager) Send(ctx context.Context, appID pgtype.UUID, input Send
 func (m *DefaultManager) Recover(ctx context.Context, appID pgtype.UUID, executorIDs []string, appVersion string) ([]string, error) {
 	client, cfg, err := m.getOrInitClient(appID)
 	if err != nil {
+		return nil, err
+	}
+	if err := checkSchemaEligibility(client, string(protocol.MessageTypeRecovery)); err != nil {
 		return nil, err
 	}
 	if cfg.Mode != ModeReadWrite {

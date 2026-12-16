@@ -638,6 +638,19 @@ func TestRouterErrorToModel(t *testing.T) {
 			t.Errorf("expected status 500, got %d", status)
 		}
 	})
+
+	t.Run("returns 409 on router.ErrUnsupportedSchema", func(t *testing.T) {
+		status, errModel := api.RouterErrorToModel(router.ErrUnsupportedSchema)
+		if status != http.StatusConflict {
+			t.Errorf("expected status 409, got %d", status)
+		}
+		if errModel.Status == nil || *errModel.Status != int64(http.StatusConflict) {
+			t.Errorf("expected error model status 409, got %v", errModel.Status)
+		}
+		if errModel.Title == nil || *errModel.Title != "Conflict" {
+			t.Errorf("expected title 'Conflict', got %v", errModel.Title)
+		}
+	})
 }
 
 func TestListWorkflowEvents(t *testing.T) {

@@ -3,23 +3,18 @@ package doctor
 import (
 	"context"
 	"fmt"
+	"io"
 	"log/slog"
 	"regexp"
 	"sort"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/abn/relay/internal/dataplane"
 	"github.com/abn/relay/internal/declarative"
 	"github.com/abn/relay/internal/protocol"
 	"github.com/abn/relay/internal/store"
-)
-
-const (
-	directSchemaFloor   int64 = 123
-	directSchemaCeiling int64 = 125
 )
 
 type resolvedApp struct {
@@ -212,7 +207,6 @@ func checkDataPlane(ctx context.Context, report *Report, app resolvedApp, opts O
 		maxConnections = 2
 	}
 
-	capture := &schemaCapture{}
 	cfg := dataplane.AppConfig{
 		ApplicationName:  app.Name,
 		DatabaseURL:      app.URL,
@@ -220,7 +214,7 @@ func checkDataPlane(ctx context.Context, report *Report, app resolvedApp, opts O
 		Integration:      app.Integration,
 		MaxConnections:   maxConnections,
 		StatementTimeout: statementTimeout,
-		Logger:           slog.New(capture),
+		Logger:           slog.New(slog.NewTextHandler(io.Discard, nil)),
 	}
 	client, err := dataplane.NewSDKClientWithContext(ctx, cfg)
 	if err != nil {
@@ -258,15 +252,29 @@ func checkDataPlane(ctx context.Context, report *Report, app resolvedApp, opts O
 		fmt.Sprintf("connected with integration=%s and mode=%s.", app.Integration, app.Mode),
 		"",
 	)
-	addSchemaCheck(report, app, capture)
+	version, seen := clientSchemaVersion(client)
+	addSchemaCheck(report, app, version, seen)
 	addReadCheck(ctx, report, app, client)
 	addDataPlaneWriteCheck(report, app)
 	addScheduleCheck(ctx, report, app, client)
 }
 
-func addSchemaCheck(report *Report, app resolvedApp, capture *schemaCapture) {
-	version, ok := capture.version()
+type schemaVersionReporter interface {
+	SchemaVersion() (int64, bool)
+}
+
+// clientSchemaVersion reads the schema version the SDK client captured when it
+// connected. Clients that do not expose a version report it as unobserved.
+func clientSchemaVersion(client dataplane.Client) (int64, bool) {
+	reporter, ok := client.(schemaVersionReporter)
 	if !ok {
+		return 0, false
+	}
+	return reporter.SchemaVersion()
+}
+
+func addSchemaCheck(report *Report, app resolvedApp, version int64, seen bool) {
+	if !seen {
 		report.Add(
 			"direct.schema["+app.Name+"]",
 			StatusWarn,
@@ -277,14 +285,14 @@ func addSchemaCheck(report *Report, app resolvedApp, capture *schemaCapture) {
 	}
 
 	switch {
-	case version < directSchemaFloor:
+	case version < dataplane.DirectSchemaFloor:
 		report.Add(
 			"direct.schema["+app.Name+"]",
 			StatusFail,
 			fmt.Sprintf("schema version %d is below the supported window 123 through 125.", version),
 			"Use Attached mode or migrate the application system database with its SDK.",
 		)
-	case version > directSchemaCeiling:
+	case version > dataplane.DirectSchemaCeiling:
 		report.Add(
 			"direct.schema["+app.Name+"]",
 			StatusWarn,
@@ -470,53 +478,4 @@ func parseSchemaError(err error) (current, required int64, ok bool) {
 		return 0, 0, false
 	}
 	return current, required, true
-}
-
-// schemaCapture reads the schema version the SDK client logs after it verifies
-// an application system database.
-//
-// Provenance: dbos-inc/dbos-transact-golang v1.7.0,
-// dbos/internal/sysdb/system_database.go:725 and
-// dbos/internal/sysdb/sqlite_migrations.go:288. The client has no exported
-// schema version accessor, so this is the only non-SQL path.
-type schemaCapture struct {
-	mu       sync.Mutex
-	current  int64
-	required int64
-	seen     bool
-}
-
-func (c *schemaCapture) Enabled(context.Context, slog.Level) bool { return true }
-
-func (c *schemaCapture) Handle(_ context.Context, record slog.Record) error {
-	if record.Message != "System database schema version satisfies the required version" {
-		return nil
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	record.Attrs(func(attr slog.Attr) bool {
-		switch attr.Key {
-		case "current_version":
-			if attr.Value.Kind() == slog.KindInt64 {
-				c.current = attr.Value.Int64()
-				c.seen = true
-			}
-		case "required_version":
-			if attr.Value.Kind() == slog.KindInt64 {
-				c.required = attr.Value.Int64()
-			}
-		}
-		return true
-	})
-	return nil
-}
-
-func (c *schemaCapture) WithAttrs([]slog.Attr) slog.Handler { return c }
-
-func (c *schemaCapture) WithGroup(string) slog.Handler { return c }
-
-func (c *schemaCapture) version() (int64, bool) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.current, c.seen
 }

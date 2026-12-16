@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/url"
+	"os"
 	"strconv"
 	"time"
 
@@ -18,9 +20,46 @@ import (
 
 // SDKClient wraps the official DBOS Go SDK client behind the Relay dataplane.Client interface.
 type SDKClient struct {
-	config AppConfig
-	client dbos.Client
-	cancel context.CancelFunc
+	config      AppConfig
+	client      dbos.Client
+	cancel      context.CancelFunc
+	schemaGuard schemaGuardPolicy
+}
+
+// schemaGuardPolicy records the outcome of the schema version check at
+// construction time so every mutation path can consult it without re-parsing.
+type schemaGuardPolicy struct {
+	version int64 // 0 means the version was not observed
+	seen    bool  // true when the SDK reported a schema version
+	allowed bool  // true when version is inside the tested window
+}
+
+// newSchemaGuardPolicy evaluates the schema version against the tested window.
+func newSchemaGuardPolicy(version int64, seen bool) schemaGuardPolicy {
+	return schemaGuardPolicy{
+		version: version,
+		seen:    seen,
+		allowed: seen && version >= DirectSchemaFloor && version <= DirectSchemaCeiling,
+	}
+}
+
+// refusalError returns a typed ErrUnsupportedSchema error when the policy
+// does not permit mutations, or nil when mutations are allowed.
+func (p schemaGuardPolicy) refusalError(operation string) error {
+	if p.allowed {
+		return nil
+	}
+	if !p.seen || p.version == 0 {
+		return fmt.Errorf("%w: schema version was not observed; refusing %s", ErrUnsupportedSchema, operation)
+	}
+	return fmt.Errorf("%w: schema version %d is outside the tested window %d-%d; refusing %s",
+		ErrUnsupportedSchema, p.version, DirectSchemaFloor, DirectSchemaCeiling, operation)
+}
+
+// SchemaVersion reports the application system database schema version observed
+// when the SDK client connected and whether it was reported.
+func (c *SDKClient) SchemaVersion() (int64, bool) {
+	return c.schemaGuard.version, c.schemaGuard.seen
 }
 
 // NewSDKClient initializes an SDKClient backed by dbos.NewClient.
@@ -69,10 +108,25 @@ func NewSDKClientWithContext(parent context.Context, cfg AppConfig) (Client, err
 		startupTimeout = timeout
 	}
 
+	capture := NewSchemaCapture()
+
+	// Wrap the user's logger so the capture handler also sees SDK diagnostics.
+	// The multiHandler always returns true from Enabled so the capture sees
+	// Debug-level schema records regardless of the user logger's level.
+	// In Handle, records are forwarded to the second handler only when it
+	// accepts the record's level, preventing Debug leaks to Warn/Error loggers.
+	// When cfg.Logger is nil the SDK default (text handler on stdout at Info)
+	// is used as the forwarded handler so SDK diagnostics are not suppressed.
+	second := slog.Handler(defaultLoggerHandler())
+	if cfg.Logger != nil {
+		second = cfg.Logger.Handler()
+	}
+	logger := &multiHandler{first: capture, second: second}
+
 	client, err := dbos.NewClient(ctx, dbos.ClientConfig{
 		DatabaseURL:            dbURL,
 		AppName:                appName,
-		Logger:                 cfg.Logger,
+		Logger:                 slog.New(logger),
 		SystemDBStartupTimeout: startupTimeout,
 	})
 	if err != nil {
@@ -80,15 +134,90 @@ func NewSDKClientWithContext(parent context.Context, cfg AppConfig) (Client, err
 		return nil, fmt.Errorf("failed to create dbos client: %w", err)
 	}
 
+	version, seen := capture.Version()
+	policy := newSchemaGuardPolicy(version, seen)
+
 	return &SDKClient{
-		config: cfg,
-		client: client,
-		cancel: cancel,
+		config:      cfg,
+		client:      client,
+		cancel:      cancel,
+		schemaGuard: policy,
 	}, nil
+}
+
+// multiHandler forwards log records to two underlying handlers.
+// Enabled always returns true so the capture (first handler) sees all
+// records, including Debug-level schema verification messages.
+// Handle forwards to the second handler only when it accepts the record's
+// level, preventing Debug leaks to Warn/Error loggers.
+type multiHandler struct {
+	first  *SchemaCapture
+	second slog.Handler
+}
+
+func (h *multiHandler) Enabled(context.Context, slog.Level) bool { return true }
+
+func (h *multiHandler) Handle(ctx context.Context, record slog.Record) error {
+	_ = h.first.Handle(ctx, record)
+	if h.second.Enabled(ctx, record.Level) {
+		return h.second.Handle(ctx, record)
+	}
+	return nil
+}
+
+func (h *multiHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
+	return &multiHandler{first: h.first, second: h.second.WithAttrs(attrs)}
+}
+
+func (h *multiHandler) WithGroup(name string) slog.Handler {
+	return &multiHandler{first: h.first, second: h.second.WithGroup(name)}
+}
+
+// defaultLoggerHandler returns the SDK's default logger handler: a text
+// handler on stdout at Info level. Used when cfg.Logger is nil so the SDK
+// client still emits its diagnostics instead of silently swallowing them.
+//
+// Provenance: dbos-inc/dbos-transact-golang v1.7.0, dbos/dbos.go:130-132
+// defines the default logger as a text handler on os.Stdout at Info level.
+func defaultLoggerHandler() slog.Handler {
+	return slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo})
+}
+
+// isDirectDatabaseMutation reports whether Dispatch executes the message type
+// as a database mutation through the SDK client. Mutation types Dispatch does
+// not implement (fork_from_failure, import_workflow) stay unguarded so they
+// continue to return ErrUnsupportedOperation and fall through to a live
+// executor.
+func isDirectDatabaseMutation(msgType protocol.MessageType) bool {
+	switch msgType {
+	case protocol.MessageTypeCancel,
+		protocol.MessageTypeResume,
+		protocol.MessageTypeForkWorkflow,
+		protocol.MessageTypeRewindWorkflow,
+		protocol.MessageTypeDelete,
+		protocol.MessageTypePauseSchedule,
+		protocol.MessageTypeResumeSchedule,
+		protocol.MessageTypeBackfillSchedule,
+		protocol.MessageTypeTriggerSchedule,
+		protocol.MessageTypeSetLatestApplicationVersion,
+		protocol.MessageTypeRetention:
+		return true
+	default:
+		return false
+	}
 }
 
 // Dispatch executes v1 data-plane operations against the application system database.
 func (c *SDKClient) Dispatch(ctx context.Context, msg protocol.Message) (protocol.Message, error) {
+	// Schema guard: fail closed for mutations when the schema is newer than
+	// the tested window or its version cannot be confirmed. Reads remain
+	// allowed on any schema the client accepts.
+	if isDirectDatabaseMutation(msg.GetMessageType()) {
+		if err := c.schemaGuard.refusalError(string(msg.GetMessageType())); err != nil {
+			return nil, err
+		}
+	}
+
 	dbosCtx, ok := c.client.(dbos.Context)
 	if !ok {
 		return nil, fmt.Errorf("data-plane client does not expose a DBOS context")
@@ -1004,6 +1133,9 @@ func (c *SDKClient) GetEvent(ctx context.Context, workflowID, key string) (Workf
 // value. Source: dbos-transact-golang v1.7.0, dbos/workflow.go Enqueue and
 // dbos/serialization.go PortableWorkflowArgs.
 func (c *SDKClient) Enqueue(ctx context.Context, input EnqueueWorkflowInput) (EnqueueWorkflowResult, error) {
+	if err := c.schemaGuard.refusalError("enqueue"); err != nil {
+		return EnqueueWorkflowResult{}, err
+	}
 	if err := input.Validate(); err != nil {
 		return EnqueueWorkflowResult{}, err
 	}
@@ -1039,6 +1171,9 @@ func (c *SDKClient) Enqueue(ctx context.Context, input EnqueueWorkflowInput) (En
 // another language can decode it. Source: dbos-transact-golang v1.7.0,
 // dbos/workflow.go Send and dbos/serialization.go WithPortableSend.
 func (c *SDKClient) Send(ctx context.Context, input SendWorkflowMessageInput) error {
+	if err := c.schemaGuard.refusalError("send"); err != nil {
+		return err
+	}
 	if err := input.Validate(); err != nil {
 		return err
 	}
@@ -1075,6 +1210,9 @@ const internalQueueName = "_dbos_internal_queue"
 func (c *SDKClient) Recover(ctx context.Context, executorIDs []string, appVersion string) ([]string, error) {
 	if len(executorIDs) == 0 {
 		return nil, nil
+	}
+	if err := c.schemaGuard.refusalError(string(protocol.MessageTypeRecovery)); err != nil {
+		return nil, err
 	}
 	dbosCtx, ok := c.client.(dbos.Context)
 	if !ok {

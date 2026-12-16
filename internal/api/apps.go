@@ -401,19 +401,6 @@ func (s *Server) UpdateApp(ctx context.Context, request gen.UpdateAppRequestObje
 		}, nil
 	}
 
-	_, err = s.store.UpdateApplicationSettings(ctx, storegen.UpdateApplicationSettingsParams{
-		OrganisationID: org.ID,
-		Name:           request.AppName,
-		Settings:       settingsBytes,
-	})
-	if err != nil {
-		s.auditOperation(ctx, request.OrgName, request.AppName, auditOpAppUpdate, auditStatusFailure, string(gen.AuditTargetTypeApplication), request.AppName, nil)
-		return gen.UpdateAppdefaultApplicationProblemPlusJSONResponse{
-			StatusCode: http.StatusInternalServerError,
-			Body:       MakeErrorModel(http.StatusInternalServerError, "Internal Server Error", err.Error()),
-		}, nil
-	}
-
 	if s.router != nil && (settings.GcRowsThreshold != nil || settings.GcTimeThresholdMs != nil || settings.GlobalTimeoutMs != nil) {
 		nowMs := time.Now().UnixMilli()
 		body := protocol.RetentionRequestBody{}
@@ -440,7 +427,27 @@ func (s *Server) UpdateApp(ctx context.Context, request gen.UpdateAppRequestObje
 			},
 			Body: body,
 		}
-		_, _ = s.router.Dispatch(ctx, orgName, request.AppName, retMsg)
+		if _, err := s.router.Dispatch(ctx, orgName, request.AppName, retMsg); err != nil {
+			status, model := RouterErrorToModel(err)
+			s.auditOperation(ctx, request.OrgName, request.AppName, auditOpAppUpdate, auditStatusFailure, string(gen.AuditTargetTypeApplication), request.AppName, nil)
+			return gen.UpdateAppdefaultApplicationProblemPlusJSONResponse{
+				StatusCode: status,
+				Body:       model,
+			}, nil
+		}
+	}
+
+	_, err = s.store.UpdateApplicationSettings(ctx, storegen.UpdateApplicationSettingsParams{
+		OrganisationID: org.ID,
+		Name:           request.AppName,
+		Settings:       settingsBytes,
+	})
+	if err != nil {
+		s.auditOperation(ctx, request.OrgName, request.AppName, auditOpAppUpdate, auditStatusFailure, string(gen.AuditTargetTypeApplication), request.AppName, nil)
+		return gen.UpdateAppdefaultApplicationProblemPlusJSONResponse{
+			StatusCode: http.StatusInternalServerError,
+			Body:       MakeErrorModel(http.StatusInternalServerError, "Internal Server Error", err.Error()),
+		}, nil
 	}
 
 	s.auditOperation(ctx, request.OrgName, request.AppName, auditOpAppUpdate, auditStatusSuccess, string(gen.AuditTargetTypeApplication), request.AppName, nil)
@@ -652,7 +659,14 @@ func (s *Server) SetLatestAppVersion(ctx context.Context, request gen.SetLatestA
 			},
 			VersionName: request.Body.VersionName,
 		}
-		_, _ = s.router.Dispatch(ctx, orgName, request.AppName, reqMsg)
+		if _, err := s.router.Dispatch(ctx, orgName, request.AppName, reqMsg); err != nil {
+			status, model := RouterErrorToModel(err)
+			s.auditOperation(ctx, request.OrgName, request.AppName, auditOpAppSetLatest, auditStatusFailure, string(gen.AuditTargetTypeApplication), request.AppName, nil)
+			return gen.SetLatestAppVersiondefaultApplicationProblemPlusJSONResponse{
+				StatusCode: status,
+				Body:       model,
+			}, nil
+		}
 	}
 
 	var settings appSettings

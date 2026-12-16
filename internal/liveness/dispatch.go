@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgtype"
 
+	"github.com/abn/relay/internal/dataplane"
 	"github.com/abn/relay/internal/protocol"
 	"github.com/abn/relay/internal/store/gen"
 )
@@ -148,6 +149,13 @@ func (d *RecoveryDispatcher) RecoverDeadExecutor(ctx context.Context, appID pgty
 	// unavailable, fall through to the WebSocket path.
 	if d.direct != nil && d.direct.HasDirectRecovery(appID) {
 		ids, directErr := d.direct.Recover(ctx, appID, []string{deadExecutorID}, deadVersion)
+		if errors.Is(directErr, dataplane.ErrUnsupportedSchema) {
+			d.opts.Logger.Error("database recovery refused: unsupported schema version",
+				"deadExecutorID", deadExecutorID,
+				"error", directErr,
+			)
+			return fmt.Errorf("%w: %w", ErrRecoveryFailed, directErr)
+		}
 		if directErr == nil {
 			// Check every version, not only the dead executor's version. A
 			// rollout can leave PENDING rows at an older version under the same

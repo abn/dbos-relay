@@ -72,3 +72,11 @@ Threshold storage and executor dispatch are covered by unit tests. Live
 enforcement runs inside the SDKs; end-to-end certification with real SDK
 executors is tracked under `make verify-sdk` and `make verify-live`
 (see [Conformance testing](conformance.md)).
+
+Direct mode enforces a schema guard: retention mutations are rejected with
+HTTP 409 Conflict when the application system database schema is newer than
+the tested window (123–125) or its version cannot be confirmed. The guard
+applies to the retention endpoint because retention is a write operation. A
+refused retention update leaves the stored application settings unchanged and
+records a failure audit entry. Liveness recovery also fails closed for
+unsupported schemas and does not fall back to executor recovery.
