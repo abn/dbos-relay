@@ -37,6 +37,8 @@ func RouterErrorToModel(err error) (int, gen.ErrorModel) {
 		return http.StatusNotImplemented, MakeErrorModel(http.StatusNotImplemented, "Not Implemented", err.Error())
 	case errors.Is(err, router.ErrEventNotFound):
 		return http.StatusNotFound, MakeErrorModel(http.StatusNotFound, "Not Found", err.Error())
+	case errors.Is(err, router.ErrWorkflowNotFound):
+		return http.StatusNotFound, MakeErrorModel(http.StatusNotFound, "Not Found", err.Error())
 	case errors.Is(err, router.ErrNoLiveExecutor):
 		return http.StatusServiceUnavailable, MakeErrorModel(http.StatusServiceUnavailable, "Service Unavailable", err.Error())
 	case errors.Is(err, router.ErrExecutorTimeout):
@@ -52,6 +54,8 @@ func RouterErrorToModel(err error) (int, gen.ErrorModel) {
 	case errors.Is(err, router.ErrUnsupportedSharding):
 		return http.StatusConflict, MakeErrorModel(http.StatusConflict, "Conflict", err.Error())
 	case errors.Is(err, router.ErrUnverifiedArchiveState):
+		return http.StatusConflict, MakeErrorModel(http.StatusConflict, "Conflict", err.Error())
+	case errors.Is(err, router.ErrWorkflowConflict):
 		return http.StatusConflict, MakeErrorModel(http.StatusConflict, "Conflict", err.Error())
 	case errors.Is(err, router.ErrDataPlaneUnavailable):
 		return http.StatusServiceUnavailable, MakeErrorModel(http.StatusServiceUnavailable, "Service Unavailable", "data-plane unavailable")

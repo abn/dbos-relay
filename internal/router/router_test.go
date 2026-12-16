@@ -341,6 +341,8 @@ type mockDataPlaneManager struct {
 	onGetEvent   func(ctx context.Context, appID pgtype.UUID, workflowID, key string) (dataplane.WorkflowEvent, error)
 	onEnqueue    func(ctx context.Context, appID pgtype.UUID, input dataplane.EnqueueWorkflowInput) (dataplane.EnqueueWorkflowResult, error)
 	onSend       func(ctx context.Context, appID pgtype.UUID, input dataplane.SendWorkflowMessageInput) error
+	onSetAttr    func(ctx context.Context, appID pgtype.UUID, input dataplane.SetWorkflowAttributesInput) error
+	onRewind     func(ctx context.Context, appID pgtype.UUID, input dataplane.RewindWorkflowsInput) error
 }
 
 func (m *mockDataPlaneManager) HasDataPlane(appID pgtype.UUID) bool {
@@ -380,6 +382,20 @@ func (m *mockDataPlaneManager) Send(ctx context.Context, appID pgtype.UUID, inpu
 		return m.onSend(ctx, appID, input)
 	}
 	return errors.New("unexpected call to Send")
+}
+
+func (m *mockDataPlaneManager) SetWorkflowAttributes(ctx context.Context, appID pgtype.UUID, input dataplane.SetWorkflowAttributesInput) error {
+	if m.onSetAttr != nil {
+		return m.onSetAttr(ctx, appID, input)
+	}
+	return errors.New("unexpected call to SetWorkflowAttributes")
+}
+
+func (m *mockDataPlaneManager) RewindWorkflows(ctx context.Context, appID pgtype.UUID, input dataplane.RewindWorkflowsInput) error {
+	if m.onRewind != nil {
+		return m.onRewind(ctx, appID, input)
+	}
+	return errors.New("unexpected call to RewindWorkflows")
 }
 
 func TestDispatch_DataPlaneFallbackErrors(t *testing.T) {
@@ -1119,6 +1135,51 @@ func TestWriteOperations_Routing(t *testing.T) {
 		}
 	})
 
+	t.Run("direct attributes and bulk rewind", func(t *testing.T) {
+		var gotAttr dataplane.SetWorkflowAttributesInput
+		var gotRewind dataplane.RewindWorkflowsInput
+		dp := &mockDataPlaneManager{
+			hasDataPlane: true,
+			integration:  dataplane.IntegrationDirect,
+			onSetAttr: func(ctx context.Context, id pgtype.UUID, input dataplane.SetWorkflowAttributesInput) error {
+				if id != appID {
+					t.Fatalf("expected app ID %v, got %v", appID, id)
+				}
+				gotAttr = input
+				return nil
+			},
+			onRewind: func(ctx context.Context, id pgtype.UUID, input dataplane.RewindWorkflowsInput) error {
+				if id != appID {
+					t.Fatalf("expected app ID %v, got %v", appID, id)
+				}
+				gotRewind = input
+				return nil
+			},
+		}
+		r := router.New(store, hub)
+		r.SetDataPlane(dp)
+		ctx, tracker := router.ContextWithServedFromTracker(context.Background())
+
+		attrInput := dataplane.SetWorkflowAttributesInput{WorkflowID: "wf-1", Attributes: map[string]any{"team": "payments"}, Merge: true}
+		if err := r.SetWorkflowAttributes(ctx, "my-org", "my-app", attrInput); err != nil {
+			t.Fatalf("unexpected attributes error: %v", err)
+		}
+		if gotAttr.WorkflowID != "wf-1" || !gotAttr.Merge || gotAttr.Attributes["team"] != "payments" {
+			t.Fatalf("attributes input changed: %+v", gotAttr)
+		}
+
+		rewindInput := dataplane.RewindWorkflowsInput{WorkflowIDs: []string{"wf-1", "wf-2"}, StartSteps: []int{0, 4}}
+		if err := r.RewindWorkflows(ctx, "my-org", "my-app", rewindInput); err != nil {
+			t.Fatalf("unexpected bulk rewind error: %v", err)
+		}
+		if len(gotRewind.WorkflowIDs) != 2 || gotRewind.StartSteps[1] != 4 {
+			t.Fatalf("bulk rewind input changed: %+v", gotRewind)
+		}
+		if tracker.Source != "database" {
+			t.Fatalf("expected served_from database, got %q", tracker.Source)
+		}
+	})
+
 	t.Run("attached refuses", func(t *testing.T) {
 		dp := &mockDataPlaneManager{
 			hasDataPlane: true,
@@ -1133,6 +1194,18 @@ func TestWriteOperations_Routing(t *testing.T) {
 		})
 		if !errors.Is(err, router.ErrOperationUnsupported) {
 			t.Fatalf("expected ErrOperationUnsupported, got %v", err)
+		}
+		if err := r.SetWorkflowAttributes(context.Background(), "my-org", "my-app", dataplane.SetWorkflowAttributesInput{
+			WorkflowID: "wf-1",
+			Attributes: map[string]any{"team": "payments"},
+		}); !errors.Is(err, router.ErrOperationUnsupported) {
+			t.Fatalf("expected ErrOperationUnsupported for attributes, got %v", err)
+		}
+		if err := r.RewindWorkflows(context.Background(), "my-org", "my-app", dataplane.RewindWorkflowsInput{
+			WorkflowIDs: []string{"wf-1"},
+			StartSteps:  []int{0},
+		}); !errors.Is(err, router.ErrOperationUnsupported) {
+			t.Fatalf("expected ErrOperationUnsupported for bulk rewind, got %v", err)
 		}
 	})
 
@@ -1157,6 +1230,40 @@ func TestWriteOperations_Routing(t *testing.T) {
 		}
 	})
 
+	t.Run("hybrid attributes and bulk rewind use the database", func(t *testing.T) {
+		var attributeCalls, rewindCalls int
+		dp := &mockDataPlaneManager{
+			hasDataPlane: true,
+			integration:  dataplane.IntegrationHybrid,
+			onSetAttr: func(ctx context.Context, id pgtype.UUID, input dataplane.SetWorkflowAttributesInput) error {
+				attributeCalls++
+				return nil
+			},
+			onRewind: func(ctx context.Context, id pgtype.UUID, input dataplane.RewindWorkflowsInput) error {
+				rewindCalls++
+				return nil
+			},
+		}
+		r := router.New(store, hub)
+		r.SetDataPlane(dp)
+
+		if err := r.SetWorkflowAttributes(context.Background(), "my-org", "my-app", dataplane.SetWorkflowAttributesInput{
+			WorkflowID: "wf-1",
+			Attributes: map[string]any{"team": "payments"},
+		}); err != nil {
+			t.Fatalf("unexpected attributes error: %v", err)
+		}
+		if err := r.RewindWorkflows(context.Background(), "my-org", "my-app", dataplane.RewindWorkflowsInput{
+			WorkflowIDs: []string{"wf-1"},
+			StartSteps:  []int{0},
+		}); err != nil {
+			t.Fatalf("unexpected bulk rewind error: %v", err)
+		}
+		if attributeCalls != 1 || rewindCalls != 1 {
+			t.Fatalf("expected one database call each, got attributes=%d rewind=%d", attributeCalls, rewindCalls)
+		}
+	})
+
 	t.Run("no data plane refuses", func(t *testing.T) {
 		r := router.New(store, hub)
 		err := r.SendWorkflowMessage(context.Background(), "my-org", "my-app", dataplane.SendWorkflowMessageInput{
@@ -1165,6 +1272,18 @@ func TestWriteOperations_Routing(t *testing.T) {
 		})
 		if !errors.Is(err, router.ErrOperationUnsupported) {
 			t.Fatalf("expected ErrOperationUnsupported, got %v", err)
+		}
+		if err := r.SetWorkflowAttributes(context.Background(), "my-org", "my-app", dataplane.SetWorkflowAttributesInput{
+			WorkflowID: "wf-1",
+			Attributes: map[string]any{"team": "payments"},
+		}); !errors.Is(err, router.ErrOperationUnsupported) {
+			t.Fatalf("expected ErrOperationUnsupported for attributes, got %v", err)
+		}
+		if err := r.RewindWorkflows(context.Background(), "my-org", "my-app", dataplane.RewindWorkflowsInput{
+			WorkflowIDs: []string{"wf-1"},
+			StartSteps:  []int{0},
+		}); !errors.Is(err, router.ErrOperationUnsupported) {
+			t.Fatalf("expected ErrOperationUnsupported for bulk rewind, got %v", err)
 		}
 	})
 }
@@ -1433,4 +1552,97 @@ func TestWriteOperations_SchemaGuard(t *testing.T) {
 			t.Fatalf("expected ErrUnsupportedSchema, got %v", err)
 		}
 	})
+
+	t.Run("direct attribute and bulk rewind schema guard", func(t *testing.T) {
+		dp := &mockDataPlaneManager{
+			hasDataPlane: true,
+			integration:  dataplane.IntegrationDirect,
+			onSetAttr: func(ctx context.Context, id pgtype.UUID, input dataplane.SetWorkflowAttributesInput) error {
+				return dataplane.ErrUnsupportedSchema
+			},
+			onRewind: func(ctx context.Context, id pgtype.UUID, input dataplane.RewindWorkflowsInput) error {
+				return dataplane.ErrUnsupportedSharding
+			},
+		}
+		r := router.New(store, hub)
+		r.SetDataPlane(dp)
+
+		if err := r.SetWorkflowAttributes(context.Background(), "my-org", "my-app", dataplane.SetWorkflowAttributesInput{
+			WorkflowID: "wf-1",
+			Attributes: map[string]any{"team": "payments"},
+		}); !errors.Is(err, router.ErrUnsupportedSchema) {
+			t.Fatalf("expected ErrUnsupportedSchema, got %v", err)
+		}
+		if err := r.RewindWorkflows(context.Background(), "my-org", "my-app", dataplane.RewindWorkflowsInput{
+			WorkflowIDs: []string{"wf-1"},
+			StartSteps:  []int{0},
+		}); !errors.Is(err, router.ErrUnsupportedSharding) {
+			t.Fatalf("expected ErrUnsupportedSharding, got %v", err)
+		}
+	})
+}
+
+func TestWorkflowExtensionErrorMapping(t *testing.T) {
+	orgID := testUUID(1)
+	appID := testUUID(2)
+	store := &mockStore{
+		getOrgFunc: func(ctx context.Context, name string) (gen.Organisation, error) {
+			return gen.Organisation{ID: orgID, Name: name}, nil
+		},
+		getAppFunc: func(ctx context.Context, arg gen.GetApplicationByNameParams) (gen.Application, error) {
+			return gen.Application{ID: appID, OrganisationID: orgID, Name: arg.Name}, nil
+		},
+	}
+	hub := &mockDispatcher{
+		dispatchFunc: func(ctx context.Context, id pgtype.UUID, msg protocol.Message) (protocol.Message, error) {
+			t.Fatal("workflow extensions must not use an executor")
+			return nil, nil
+		},
+	}
+	tests := []struct {
+		name  string
+		dpErr error
+		want  error
+	}{
+		{name: "missing workflow", dpErr: dataplane.ErrWorkflowNotFound, want: router.ErrWorkflowNotFound},
+		{name: "workflow conflict", dpErr: dataplane.ErrWorkflowConflict, want: router.ErrWorkflowConflict},
+		{name: "availability failure", dpErr: errors.New("connection refused"), want: router.ErrDataPlaneUnavailable},
+		{name: "statement timeout", dpErr: context.DeadlineExceeded, want: router.ErrExecutorTimeout},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			dp := &mockDataPlaneManager{
+				hasDataPlane: true,
+				integration:  dataplane.IntegrationDirect,
+				onSetAttr: func(context.Context, pgtype.UUID, dataplane.SetWorkflowAttributesInput) error {
+					return tc.dpErr
+				},
+				onRewind: func(context.Context, pgtype.UUID, dataplane.RewindWorkflowsInput) error {
+					return tc.dpErr
+				},
+			}
+			r := router.New(store, hub)
+			r.SetDataPlane(dp)
+
+			attrErr := r.SetWorkflowAttributes(context.Background(), "my-org", "my-app", dataplane.SetWorkflowAttributesInput{
+				WorkflowID: "wf-1",
+				Attributes: map[string]any{"team": "payments"},
+			})
+			if !errors.Is(attrErr, tc.want) {
+				t.Fatalf("attributes: expected %v, got %v", tc.want, attrErr)
+			}
+			rewindErr := r.RewindWorkflows(context.Background(), "my-org", "my-app", dataplane.RewindWorkflowsInput{
+				WorkflowIDs: []string{"wf-1"},
+				StartSteps:  []int{0},
+			})
+			if !errors.Is(rewindErr, tc.want) {
+				t.Fatalf("bulk rewind: expected %v, got %v", tc.want, rewindErr)
+			}
+			if !errors.Is(tc.want, router.ErrDataPlaneUnavailable) {
+				if errors.Is(attrErr, router.ErrDataPlaneUnavailable) || errors.Is(rewindErr, router.ErrDataPlaneUnavailable) {
+					t.Fatalf("workflow refusal must not become a data-plane availability error: %v / %v", attrErr, rewindErr)
+				}
+			}
+		})
+	}
 }

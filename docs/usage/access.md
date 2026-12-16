@@ -22,8 +22,9 @@ database.
 A Direct connection defaults to `mode: read`. Read mode serves reads: workflow
 queries, steps, aggregates, queues, schedules, application versions, keyed event
 lookup, and metrics. Use `mode: read-write` only when the operator needs
-lifecycle mutations, schedule changes, enqueue, send, retention execution
-(guarded by the `allow_unverified_delete` data-plane field; see
+lifecycle mutations, schedule changes, enqueue, send, workflow attribute
+updates, bulk rewind, retention execution (guarded by the
+`allow_unverified_delete` data-plane field; see
 [Workflow retention](retention.md)), or recovery.
 
 Use two roles when both are needed: a read-only role for observation and a

@@ -236,6 +236,12 @@ func NewHandler(db Pinger, server *Server) http.Handler {
 		getEventHandler := http.HandlerFunc(server.ServeGetWorkflowEvent)
 		mux.Handle("GET /v2/orgs/{orgName}/apps/{appName}/workflows/{workflowId}/event", AuthMiddleware(server)(getEventHandler))
 
+		attributesHandler := http.HandlerFunc(server.ServeSetWorkflowAttributes)
+		mux.Handle("PUT /v2/orgs/{orgName}/apps/{appName}/workflows/{workflowId}/attributes", AuthMiddleware(server)(attributesHandler))
+
+		bulkRewindHandler := http.HandlerFunc(server.ServeBulkRewindWorkflows)
+		mux.Handle("POST /v2/orgs/{orgName}/apps/{appName}/workflows/bulk-rewind", AuthMiddleware(server)(bulkRewindHandler))
+
 		strictHandler := gen.NewStrictHandlerWithOptions(server, nil, gen.StrictHTTPServerOptions{
 			RequestErrorHandlerFunc: func(w http.ResponseWriter, r *http.Request, err error) {
 				problem.Write(w, &problem.Problem{

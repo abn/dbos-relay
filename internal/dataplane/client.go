@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -1388,6 +1389,108 @@ func (c *SDKClient) Send(ctx context.Context, input SendWorkflowMessageInput) er
 	}
 	if err := cli.Send(cli, input.DestinationID, input.Payload, input.Topic, opts...); err != nil {
 		return fmt.Errorf("failed to send message to workflow %s: %w", input.DestinationID, err)
+	}
+	return nil
+}
+
+// SetWorkflowAttributes updates one workflow's custom attributes through the
+// official MIT Go client. A nil map clears the stored object unless Merge is
+// set, and WithMergeAttributes shallow-merges the top-level keys instead.
+// Source: dbos-transact-golang v1.11.0, commit
+// a3d4f8cbcf057b0bc3171aa51539725c8bdc0583, dbos/workflow.go
+// SetWorkflowAttributes and WithMergeAttributes; confirmed 2026-12-16.
+func (c *SDKClient) SetWorkflowAttributes(ctx context.Context, input SetWorkflowAttributesInput) error {
+	if err := c.shardingRefusal("workflow attributes"); err != nil {
+		return err
+	}
+	if err := c.schemaGuard.refusalError("workflow attributes"); err != nil {
+		return err
+	}
+	if err := input.Validate(); err != nil {
+		return err
+	}
+	dbosCtx, ok := c.client.(dbos.Context)
+	if !ok {
+		return fmt.Errorf("data-plane client does not expose a DBOS context")
+	}
+	cli := dbos.From(dbosCtx, ctx)
+
+	var opts []dbos.SetWorkflowAttributesOption
+	if input.Merge {
+		opts = append(opts, dbos.WithMergeAttributes())
+	}
+	if err := cli.SetWorkflowAttributes(cli, input.WorkflowID, input.Attributes, opts...); err != nil {
+		return fmt.Errorf("failed to set attributes for workflow %s: %w", input.WorkflowID, classifyWorkflowMutationError(err))
+	}
+	return nil
+}
+
+// classifyWorkflowMutationError maps the pinned SDK's refusals onto Relay's
+// error taxonomy. Missing workflows carry dbos.ErrNonExistentWorkflow, and
+// invalid options or unexpected state carry dbos.ErrInvalidOption or
+// dbos.ErrUnexpectedWorkflow. An active workflow's rewind refusal is a plain
+// error built by sysdb.RewindRefusal (v1.11.0
+// dbos/internal/sysdb/system_database.go), which has no typed code, so its
+// message is the only available signal; the match is kept to the stable prefix
+// and reason.
+func classifyWorkflowMutationError(err error) error {
+	switch {
+	case errors.Is(err, dbos.ErrNonExistentWorkflow):
+		return fmt.Errorf("%w: %w", ErrWorkflowNotFound, err)
+	case errors.Is(err, dbos.ErrInvalidOption),
+		errors.Is(err, dbos.ErrUnexpectedWorkflow),
+		errors.Is(err, dbos.ErrConflictingWorkflowID):
+		return fmt.Errorf("%w: %w", ErrWorkflowConflict, err)
+	case isActiveWorkflowRewindRefusal(err):
+		return fmt.Errorf("%w: %w", ErrWorkflowConflict, err)
+	default:
+		return err
+	}
+}
+
+func isActiveWorkflowRewindRefusal(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := err.Error()
+	return strings.HasPrefix(msg, "cannot rewind workflow ") &&
+		strings.Contains(msg, "only a workflow in a terminal state can be rewound")
+}
+
+// RewindWorkflows rewinds a batch of terminal workflows through the exported
+// internals seam of the official MIT Go client. The seam documents the batch
+// as all or nothing: a missing or active workflow refuses the whole batch.
+// Source: dbos-transact-golang v1.11.0, commit
+// a3d4f8cbcf057b0bc3171aa51539725c8bdc0583, dbos/internals/internals.go
+// (Runtime.RewindWorkflows, RewindWorkflowsInput) and
+// dbos/internal/sysdb/system_database.go RewindWorkflows; confirmed 2026-12-16.
+func (c *SDKClient) RewindWorkflows(ctx context.Context, input RewindWorkflowsInput) error {
+	if err := c.shardingRefusal("bulk rewind"); err != nil {
+		return err
+	}
+	if err := c.schemaGuard.refusalError("bulk rewind"); err != nil {
+		return err
+	}
+	if err := input.Validate(); err != nil {
+		return err
+	}
+	dbosCtx, ok := c.client.(dbos.Context)
+	if !ok {
+		return fmt.Errorf("data-plane client does not expose a DBOS context")
+	}
+	cli := dbos.From(dbosCtx, ctx)
+	runtime, err := internals.RuntimeOf(cli)
+	if err != nil {
+		return fmt.Errorf("resolving DBOS runtime for bulk rewind: %w", err)
+	}
+	if err := runtime.RewindWorkflows(internals.RewindWorkflowsInput{
+		WorkflowIDs:        input.WorkflowIDs,
+		StartSteps:         input.StartSteps,
+		ApplicationVersion: input.ApplicationVersion,
+		QueueName:          input.QueueName,
+		QueuePartitionKey:  input.QueuePartitionKey,
+	}); err != nil {
+		return fmt.Errorf("failed to rewind workflows: %w", classifyWorkflowMutationError(err))
 	}
 	return nil
 }

@@ -508,6 +508,14 @@ func (m *mockSchemaClient) Send(ctx context.Context, input dataplane.SendWorkflo
 	return errors.New("unexpected Send")
 }
 
+func (m *mockSchemaClient) SetWorkflowAttributes(ctx context.Context, input dataplane.SetWorkflowAttributesInput) error {
+	return errors.New("unexpected SetWorkflowAttributes")
+}
+
+func (m *mockSchemaClient) RewindWorkflows(ctx context.Context, input dataplane.RewindWorkflowsInput) error {
+	return errors.New("unexpected RewindWorkflows")
+}
+
 func (m *mockSchemaClient) Recover(ctx context.Context, executorIDs []string, appVersion string) ([]string, error) {
 	m.recoverCalled = true
 	return nil, errors.New("Recover must not be called")
