@@ -540,7 +540,7 @@ func TestRecoverDeadExecutor_ReadOnlyDirectSchemaGuard(t *testing.T) {
 	})
 
 	t.Run("read-only supported schema still falls back to peer", func(t *testing.T) {
-		client := &mockSchemaClient{version: 125, seen: true}
+		client := &mockSchemaClient{version: dataplane.DirectSchemaVersion, seen: true}
 		finder := &mockPeerFinder{peers: []liveness.Peer{
 			{AppID: appID, ExecutorID: "peer", ApplicationVersion: "v1"},
 		}}

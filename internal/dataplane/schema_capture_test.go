@@ -16,16 +16,16 @@ func TestSchemaCapture_ParsesSDKRecord(t *testing.T) {
 
 	// Simulate the SDK's schema verification log record.
 	logger.Info("System database schema version satisfies the required version",
-		slog.Int64("current_version", 125),
-		slog.Int64("required_version", 123),
+		slog.Int64("current_version", 142),
+		slog.Int64("required_version", 142),
 	)
 
 	version, seen := capture.Version()
 	if !seen {
 		t.Fatal("expected schema version to be seen")
 	}
-	if version != 125 {
-		t.Errorf("version = %d, want 125", version)
+	if version != 142 {
+		t.Errorf("version = %d, want 142", version)
 	}
 }
 
@@ -49,23 +49,23 @@ func TestSchemaCapture_MultipleVersions(t *testing.T) {
 
 	// First record
 	logger.Info("System database schema version satisfies the required version",
-		slog.Int64("current_version", 123),
-		slog.Int64("required_version", 123),
+		slog.Int64("current_version", 142),
+		slog.Int64("required_version", 142),
 	)
 
 	v1, seen1 := capture.Version()
-	if !seen1 || v1 != 123 {
+	if !seen1 || v1 != 142 {
 		t.Fatalf("first capture: version=%d seen=%v", v1, seen1)
 	}
 
 	// Second record (simulates a second client creation)
 	logger.Info("System database schema version satisfies the required version",
-		slog.Int64("current_version", 124),
-		slog.Int64("required_version", 123),
+		slog.Int64("current_version", 143),
+		slog.Int64("required_version", 142),
 	)
 
 	v2, seen2 := capture.Version()
-	if !seen2 || v2 != 124 {
+	if !seen2 || v2 != 143 {
 		t.Fatalf("second capture: version=%d seen=%v", v2, seen2)
 	}
 }
@@ -106,13 +106,13 @@ func TestSchemaCapture_MultiHandlerWithWarnLogger(t *testing.T) {
 	// Feed the SDK's Debug-level schema record through the logger so Enabled
 	// and Handle are both exercised.
 	logger.Debug("System database schema version satisfies the required version",
-		slog.Int64("current_version", 125),
-		slog.Int64("required_version", 123),
+		slog.Int64("current_version", 142),
+		slog.Int64("required_version", 142),
 	)
 
 	v, seen := capture.Version()
-	if !seen || v != 125 {
-		t.Errorf("capture: version=%d seen=%v, want 125 true", v, seen)
+	if !seen || v != 142 {
+		t.Errorf("capture: version=%d seen=%v, want 142 true", v, seen)
 	}
 	if buf.Len() != 0 {
 		t.Errorf("Warn logger received Debug record: %q", buf.String())
@@ -135,12 +135,12 @@ func TestSchemaCapture_MultiHandlerWithInfoLogger(t *testing.T) {
 	logger := slog.New(&multiHandler{first: capture, second: info})
 
 	logger.Debug("System database schema version satisfies the required version",
-		slog.Int64("current_version", 125),
-		slog.Int64("required_version", 123),
+		slog.Int64("current_version", 142),
+		slog.Int64("required_version", 142),
 	)
 	v, seen := capture.Version()
-	if !seen || v != 125 {
-		t.Errorf("capture: version=%d seen=%v, want 125 true", v, seen)
+	if !seen || v != 142 {
+		t.Errorf("capture: version=%d seen=%v, want 142 true", v, seen)
 	}
 	if strings.Contains(buf.String(), "System database schema version") {
 		t.Errorf("Info logger received Debug schema record: %q", buf.String())

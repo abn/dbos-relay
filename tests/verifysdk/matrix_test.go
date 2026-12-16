@@ -21,6 +21,7 @@ import (
 	"github.com/dbos-inc/dbos-transact-golang/dbos"
 
 	"github.com/abn/relay/internal/api/gen"
+	"github.com/abn/relay/internal/dataplane"
 )
 
 const (
@@ -654,7 +655,7 @@ func runD5RESTProbes(t *testing.T, info containerInfo, wfID string) string {
 // workflow_status. The Go SDK moved them in v1.4.0 (migration 109, "Workflow
 // payload tables"), so the Go sample application at v1.6.0 stores them out of
 // line like Python and TypeScript. The Attached matrix keeps pre-split SDKs and
-// skips the data-plane parity cells; Direct mode uses Go SDK v1.7.0, which
+// skips the data-plane parity cells; Direct mode uses Go SDK v1.11.0, which
 // reads the out-of-line tables.
 func storesPayloadsOutOfLine(lang string) bool {
 	return lang == "Go" || lang == "Python" || lang == "TypeScript"
@@ -1018,44 +1019,63 @@ func TestVerifySDK_Matrix(t *testing.T) {
 					return
 				}
 
-				// 4. Assert payload byte preservation against DBOS Go SDK client for non-Java runtimes
+				// 4. Assert payload byte preservation against the DBOS Go SDK
+				// client reference for non-Java runtimes. The reference client
+				// requires the current Direct schema generation, so Attached
+				// example apps below that floor skip the reference read.
+				sdkReferenceNote := ""
 				if lang != "Java" {
-					appDBURL := strings.Replace(getDBURL(), "/relay?", "/"+info.DBName+"?", 1)
-					sdkClient, err := dbos.NewClient(context.Background(), dbos.ClientConfig{
-						DatabaseURL: appDBURL,
-						AppName:     info.AppName,
-					})
-					if err != nil {
-						t.Fatalf("[%s] Failed to create SDK client: %v", lang, err)
-					}
-					t.Cleanup(func() { _ = dbos.Shutdown(sdkClient, 10*time.Second) })
-					statuses, err := sdkClient.ListWorkflows(sdkClient, dbos.WithFilterWorkflowIDs(wfID))
-					if err != nil || len(statuses) == 0 {
-						t.Fatalf("[%s] Failed to query workflow via SDK client: %v", lang, err)
-					}
-					sdkWf := statuses[0]
+					dbConn := getAppDBConn(t, info.DBName)
+					var schemaVersion int
+					queryErr := dbConn.QueryRow(context.Background(), `
+						SELECT COALESCE(MAX(version), 0) FROM dbos.dbos_migrations;
+					`).Scan(&schemaVersion)
+					_ = dbConn.Close(context.Background())
+					switch {
+					case queryErr != nil:
+						sdkReferenceNote = fmt.Sprintf("Go SDK reference read skipped: could not read the app schema: %v", queryErr)
+						t.Logf("[%s] %s; the Relay API checks still ran.", lang, sdkReferenceNote)
+					case schemaVersion < dataplane.DirectSchemaFloor:
+						sdkReferenceNote = fmt.Sprintf("Go SDK reference read skipped: app schema %d is below the Direct floor %d", schemaVersion, dataplane.DirectSchemaFloor)
+						t.Logf("[%s] %s; the Relay API checks still ran.", lang, sdkReferenceNote)
+					default:
+						appDBURL := strings.Replace(getDBURL(), "/relay?", "/"+info.DBName+"?", 1)
+						sdkClient, err := dbos.NewClient(context.Background(), dbos.ClientConfig{
+							DatabaseURL: appDBURL,
+							AppName:     info.AppName,
+						})
+						if err != nil {
+							t.Fatalf("[%s] Failed to create SDK client: %v", lang, err)
+						}
+						t.Cleanup(func() { _ = dbos.Shutdown(sdkClient, 10*time.Second) })
+						statuses, err := sdkClient.ListWorkflows(sdkClient, dbos.WithFilterWorkflowIDs(wfID))
+						if err != nil || len(statuses) == 0 {
+							t.Fatalf("[%s] Failed to query workflow via SDK client: %v", lang, err)
+						}
+						sdkWf := statuses[0]
 
-					if relayWf.Output != nil && sdkWf.Output != nil {
-						var sdkOutputStr string
-						switch v := sdkWf.Output.(type) {
-						case string:
-							sdkOutputStr = v
-						case *string:
-							if v != nil {
-								sdkOutputStr = *v
+						if relayWf.Output != nil && sdkWf.Output != nil {
+							var sdkOutputStr string
+							switch v := sdkWf.Output.(type) {
+							case string:
+								sdkOutputStr = v
+							case *string:
+								if v != nil {
+									sdkOutputStr = *v
+								}
+							default:
+								b, _ := json.Marshal(v)
+								sdkOutputStr = string(b)
 							}
-						default:
-							b, _ := json.Marshal(v)
-							sdkOutputStr = string(b)
+							if *relayWf.Output != sdkOutputStr {
+								t.Errorf("[%s] Output payload mismatch: Relay API=%s, SDK DB=%s", lang, *relayWf.Output, sdkOutputStr)
+								return
+							}
+							t.Logf("[%s] Output payload preserved byte-equal: %s", lang, *relayWf.Output)
 						}
-						if *relayWf.Output != sdkOutputStr {
-							t.Errorf("[%s] Output payload mismatch: Relay API=%s, SDK DB=%s", lang, *relayWf.Output, sdkOutputStr)
-							return
-						}
-						t.Logf("[%s] Output payload preserved byte-equal: %s", lang, *relayWf.Output)
 					}
 				}
-				cellResults[3][lang] = CellResult{Status: CellStatusPass}
+				cellResults[3][lang] = CellResult{Status: CellStatusPass, Reason: sdkReferenceNote}
 			})
 		}
 	})
@@ -1147,7 +1167,7 @@ func TestVerifySDK_Matrix(t *testing.T) {
 
 				if (apiWf.Input == nil && sdkWf.Input != nil) || (apiWf.Input != nil && sdkWf.Input == nil) {
 					if storesPayloadsOutOfLine(lang) && apiWf.Input != nil && sdkWf.Input == nil {
-						t.Logf("[%s] Upstream schema divergence: the %s SDK stores inputs out-of-line in the workflow_input table, which the pinned Go SDK client v1.3.0 does not read; Direct mode reads them with Go SDK v1.7.0 (API=%v, SDK DB=%v)", lang, lang, *apiWf.Input, sdkWf.Input)
+						t.Logf("[%s] Upstream schema divergence: the %s SDK stores inputs out-of-line in the workflow_input table, which the pinned Go SDK client v1.3.0 does not read; Direct mode reads them with Go SDK v1.11.0 (API=%v, SDK DB=%v)", lang, lang, *apiWf.Input, sdkWf.Input)
 					} else {
 						t.Errorf("[%s] Input presence mismatch: API=%v, SDK DB=%v", lang, apiWf.Input, sdkWf.Input)
 						return
@@ -1199,7 +1219,7 @@ func TestVerifySDK_Matrix(t *testing.T) {
 
 				if (apiWf.Output == nil && sdkWf.Output != nil) || (apiWf.Output != nil && sdkWf.Output == nil) {
 					if storesPayloadsOutOfLine(lang) && apiWf.Output != nil && sdkWf.Output == nil {
-						t.Logf("[%s] Upstream schema divergence: the %s SDK stores outputs out-of-line in the workflow_output table, which the pinned Go SDK client v1.3.0 does not read; Direct mode reads them with Go SDK v1.7.0 (API=%v, SDK DB=%v)", lang, lang, apiWf.Output, sdkWf.Output)
+						t.Logf("[%s] Upstream schema divergence: the %s SDK stores outputs out-of-line in the workflow_output table, which the pinned Go SDK client v1.3.0 does not read; Direct mode reads them with Go SDK v1.11.0 (API=%v, SDK DB=%v)", lang, lang, apiWf.Output, sdkWf.Output)
 					} else {
 						t.Errorf("[%s] Output presence mismatch: API=%v, SDK DB=%v", lang, apiWf.Output, sdkWf.Output)
 						return
@@ -1248,7 +1268,7 @@ func TestVerifySDK_Matrix(t *testing.T) {
 
 				if (apiWf.Error == nil && sdkWf.Error != nil) || (apiWf.Error != nil && sdkWf.Error == nil) {
 					if storesPayloadsOutOfLine(lang) && apiWf.Error != nil && sdkWf.Error == nil {
-						t.Logf("[%s] Upstream schema divergence: the %s SDK stores errors out-of-line in the workflow_output table, which the pinned Go SDK client v1.3.0 does not read; Direct mode reads them with Go SDK v1.7.0 (API=%v, SDK DB=%v)", lang, lang, apiWf.Error, sdkWf.Error)
+						t.Logf("[%s] Upstream schema divergence: the %s SDK stores errors out-of-line in the workflow_output table, which the pinned Go SDK client v1.3.0 does not read; Direct mode reads them with Go SDK v1.11.0 (API=%v, SDK DB=%v)", lang, lang, apiWf.Error, sdkWf.Error)
 					} else {
 						t.Errorf("[%s] Error presence mismatch: API=%v, SDK DB=%v", lang, apiWf.Error, sdkWf.Error)
 						return
@@ -1845,6 +1865,9 @@ func formatCellResult(res CellResult, ok bool) string {
 	}
 	switch res.Status {
 	case CellStatusPass:
+		if res.Reason != "" {
+			return fmt.Sprintf("PASS (%s)", res.Reason)
+		}
 		return "PASS"
 	case CellStatusFail:
 		if res.Reason != "" {

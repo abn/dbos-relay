@@ -2,6 +2,7 @@ package doctor
 
 import (
 	"errors"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -10,21 +11,94 @@ import (
 
 func TestAddSchemaCheckWindow(t *testing.T) {
 	testCases := []struct {
-		version int64
-		want    Status
+		version      int64
+		want         Status
+		wantDetail   []string
+		wantRemedy   []string
+		rejectRemedy []string
 	}{
-		{version: 122, want: StatusFail},
-		{version: 123, want: StatusPass},
-		{version: 125, want: StatusPass},
-		{version: 126, want: StatusWarn},
+		{
+			version:      141,
+			want:         StatusFail,
+			wantDetail:   []string{"141", "below the supported schema generation 142"},
+			wantRemedy:   []string{"never migrates", "schema 142", "system schema migration command", "Attached mode"},
+			rejectRemedy: []string{"dbos migrate"},
+		},
+		{
+			version:    142,
+			want:       StatusPass,
+			wantDetail: []string{"142", "supported schema generation"},
+		},
+		{
+			version:      143,
+			want:         StatusWarn,
+			wantDetail:   []string{"143", "newer than the supported schema generation 142"},
+			wantRemedy:   []string{"reads", "refuses Direct mutations", "Relay release"},
+			rejectRemedy: []string{"Validate reads and mutations in staging"},
+		},
 	}
 	for _, tc := range testCases {
-		report := &Report{}
-		addSchemaCheck(report, resolvedApp{Name: "orders"}, tc.version, true)
-		check := findCheck(t, report, "direct.schema[orders]")
-		if check.Status != tc.want {
-			t.Errorf("version %d status = %s, want %s (detail: %s)", tc.version, check.Status, tc.want, check.Detail)
+		t.Run(strconv.FormatInt(tc.version, 10), func(t *testing.T) {
+			report := &Report{}
+			addSchemaCheck(report, resolvedApp{Name: "orders"}, tc.version, true)
+			check := findCheck(t, report, "direct.schema[orders]")
+			if check.Status != tc.want {
+				t.Errorf("version %d status = %s, want %s (detail: %s)", tc.version, check.Status, tc.want, check.Detail)
+			}
+			for _, want := range tc.wantDetail {
+				if !strings.Contains(check.Detail, want) {
+					t.Errorf("version %d detail = %q, want it to contain %q", tc.version, check.Detail, want)
+				}
+			}
+			for _, want := range tc.wantRemedy {
+				if !strings.Contains(check.Remedy, want) {
+					t.Errorf("version %d remedy = %q, want it to contain %q", tc.version, check.Remedy, want)
+				}
+			}
+			for _, reject := range tc.rejectRemedy {
+				if strings.Contains(check.Remedy, reject) {
+					t.Errorf("version %d remedy = %q, must not contain %q", tc.version, check.Remedy, reject)
+				}
+			}
+		})
+	}
+}
+
+func TestAddSchemaConnectFailureBelowFloor(t *testing.T) {
+	report := &Report{}
+	err := errors.New("failed to create dbos client: system database orders is at schema version 141, but this version of DBOS requires 142")
+	if !addSchemaConnectFailure(report, resolvedApp{Name: "orders"}, err) {
+		t.Fatal("expected the schema error to be recognised")
+	}
+	check := findCheck(t, report, "direct.schema[orders]")
+	if check.Status != StatusFail {
+		t.Errorf("status = %s, want FAIL", check.Status)
+	}
+	for _, want := range []string{"141", "142", "below"} {
+		if !strings.Contains(check.Detail, want) {
+			t.Errorf("detail = %q, want it to contain %q", check.Detail, want)
 		}
+	}
+	for _, want := range []string{"never migrates", "schema 142", "system schema migration command"} {
+		if !strings.Contains(check.Remedy, want) {
+			t.Errorf("remedy = %q, want it to contain %q", check.Remedy, want)
+		}
+	}
+	if strings.Contains(check.Remedy, "dbos migrate") {
+		t.Errorf("remedy = %q names a command that is not universal across supported SDKs", check.Remedy)
+	}
+	if read := findCheck(t, report, "data-plane.read[orders]"); read.Status != StatusSkip {
+		t.Errorf("read status = %s, want SKIP after a connect failure", read.Status)
+	}
+}
+
+func TestAddSchemaConnectFailureUnparseable(t *testing.T) {
+	report := &Report{}
+	if addSchemaConnectFailure(report, resolvedApp{Name: "orders"}, errors.New("connection refused")) {
+		t.Fatal("expected a non-schema error not to be recognised")
+	}
+	if len(report.Checks) != 0 {
+		t.Fatalf("unexpected checks for a non-schema error: %+v", report.Checks)
 	}
 }
 
@@ -74,10 +148,10 @@ func TestScheduleFindings(t *testing.T) {
 }
 
 func TestParseSchemaError(t *testing.T) {
-	err := errors.New("failed to create dbos client: system database orders is at schema version 120, but this version of DBOS requires 123")
+	err := errors.New("failed to create dbos client: system database orders is at schema version 141, but this version of DBOS requires 142")
 	current, required, ok := parseSchemaError(err)
-	if !ok || current != 120 || required != 123 {
-		t.Fatalf("parseSchemaError = (%d, %d, %t), want (120, 123, true)", current, required, ok)
+	if !ok || current != 141 || required != 142 {
+		t.Fatalf("parseSchemaError = (%d, %d, %t), want (141, 142, true)", current, required, ok)
 	}
 	if _, _, ok := parseSchemaError(errors.New("connection refused")); ok {
 		t.Fatal("expected a non-schema error not to parse")
