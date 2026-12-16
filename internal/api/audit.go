@@ -34,6 +34,10 @@ const (
 	auditOpWorkflowBulkCancel = "workflow.bulk_cancel"
 	auditOpWorkflowBulkDelete = "workflow.bulk_delete"
 	auditOpWorkflowBulkResume = "workflow.bulk_resume"
+	// Attribute updates and bulk rewind are Relay extension operations with
+	// no upstream taxonomy entry; these names are Relay's choice.
+	auditOpWorkflowAttributes = "workflow.attributes"
+	auditOpWorkflowBulkRewind = "workflow.bulk_rewind"
 	auditOpSchedulePause      = "schedule.pause"
 	auditOpScheduleResume     = "schedule.resume"
 	auditOpScheduleTrigger    = "schedule.trigger"
@@ -352,22 +356,32 @@ func auditDeniedWorkflowOp(method string, rest []string, app string) (op, appNam
 	if rest[0] == "import" && method == "POST" {
 		return auditOpWorkflowImport, app, "", "", true
 	}
+	if rest[0] == "bulk-rewind" && method == "POST" {
+		return auditOpWorkflowBulkRewind, app, "", "", true
+	}
 	if len(rest) == 1 {
 		if method == "DELETE" {
 			return auditOpWorkflowDelete, app, string(gen.AuditTargetTypeWorkflow), rest[0], true
 		}
 		return "", "", "", "", false
 	}
-	if len(rest) == 2 && method == "POST" {
-		switch rest[1] {
-		case "cancel":
-			return auditOpWorkflowCancel, app, string(gen.AuditTargetTypeWorkflow), rest[0], true
-		case "resume":
-			return auditOpWorkflowResume, app, string(gen.AuditTargetTypeWorkflow), rest[0], true
-		case "fork":
-			return auditOpWorkflowFork, app, string(gen.AuditTargetTypeWorkflow), rest[0], true
-		case "rewind":
-			return auditOpWorkflowRewind, app, string(gen.AuditTargetTypeWorkflow), rest[0], true
+	if len(rest) == 2 {
+		switch method {
+		case "POST":
+			switch rest[1] {
+			case "cancel":
+				return auditOpWorkflowCancel, app, string(gen.AuditTargetTypeWorkflow), rest[0], true
+			case "resume":
+				return auditOpWorkflowResume, app, string(gen.AuditTargetTypeWorkflow), rest[0], true
+			case "fork":
+				return auditOpWorkflowFork, app, string(gen.AuditTargetTypeWorkflow), rest[0], true
+			case "rewind":
+				return auditOpWorkflowRewind, app, string(gen.AuditTargetTypeWorkflow), rest[0], true
+			}
+		case "PUT":
+			if rest[1] == "attributes" {
+				return auditOpWorkflowAttributes, app, string(gen.AuditTargetTypeWorkflow), rest[0], true
+			}
 		}
 	}
 	return "", "", "", "", false

@@ -64,6 +64,14 @@ func (m *mockDataPlaneClient) Send(ctx context.Context, input dataplane.SendWork
 	return nil
 }
 
+func (m *mockDataPlaneClient) SetWorkflowAttributes(ctx context.Context, input dataplane.SetWorkflowAttributesInput) error {
+	return nil
+}
+
+func (m *mockDataPlaneClient) RewindWorkflows(ctx context.Context, input dataplane.RewindWorkflowsInput) error {
+	return nil
+}
+
 func (m *mockDataPlaneClient) Recover(ctx context.Context, executorIDs []string, appVersion string) ([]string, error) {
 	return executorIDs, nil
 }

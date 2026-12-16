@@ -30,6 +30,8 @@ var (
 	ErrUnsupportedSchema      = dataplane.ErrUnsupportedSchema
 	ErrUnsupportedSharding    = dataplane.ErrUnsupportedSharding
 	ErrUnverifiedArchiveState = dataplane.ErrUnverifiedArchiveState
+	ErrWorkflowNotFound       = dataplane.ErrWorkflowNotFound
+	ErrWorkflowConflict       = dataplane.ErrWorkflowConflict
 )
 
 type AppResolver interface {
@@ -57,6 +59,8 @@ type DataPlaneManager interface {
 	GetEvent(ctx context.Context, appID pgtype.UUID, workflowID, key string) (dataplane.WorkflowEvent, error)
 	Enqueue(ctx context.Context, appID pgtype.UUID, input dataplane.EnqueueWorkflowInput) (dataplane.EnqueueWorkflowResult, error)
 	Send(ctx context.Context, appID pgtype.UUID, input dataplane.SendWorkflowMessageInput) error
+	SetWorkflowAttributes(ctx context.Context, appID pgtype.UUID, input dataplane.SetWorkflowAttributesInput) error
+	RewindWorkflows(ctx context.Context, appID pgtype.UUID, input dataplane.RewindWorkflowsInput) error
 }
 
 type contextKey struct{}
@@ -383,6 +387,41 @@ func (r *DefaultRouter) SendWorkflowMessage(ctx context.Context, orgName, appNam
 	return nil
 }
 
+// SetWorkflowAttributes updates one workflow's attributes through the
+// application system database. It follows the same routing and read-only rules
+// as enqueue.
+func (r *DefaultRouter) SetWorkflowAttributes(ctx context.Context, orgName, appName string, input dataplane.SetWorkflowAttributesInput) error {
+	app, err := r.resolveApplication(ctx, orgName, appName)
+	if err != nil {
+		return err
+	}
+	if !r.databaseRouteAvailable(app.ID) {
+		return fmt.Errorf("%w: workflow attributes require a Direct or Hybrid data plane", ErrOperationUnsupported)
+	}
+	if err := r.dataplane.SetWorkflowAttributes(ctx, app.ID, input); err != nil {
+		return mapWriteError(err)
+	}
+	SetServedFrom(ctx, "database")
+	return nil
+}
+
+// RewindWorkflows rewinds a batch of workflows through the application system
+// database. It follows the same routing and read-only rules as enqueue.
+func (r *DefaultRouter) RewindWorkflows(ctx context.Context, orgName, appName string, input dataplane.RewindWorkflowsInput) error {
+	app, err := r.resolveApplication(ctx, orgName, appName)
+	if err != nil {
+		return err
+	}
+	if !r.databaseRouteAvailable(app.ID) {
+		return fmt.Errorf("%w: bulk rewind requires a Direct or Hybrid data plane", ErrOperationUnsupported)
+	}
+	if err := r.dataplane.RewindWorkflows(ctx, app.ID, input); err != nil {
+		return mapWriteError(err)
+	}
+	SetServedFrom(ctx, "database")
+	return nil
+}
+
 func (r *DefaultRouter) databaseRouteAvailable(appID pgtype.UUID) bool {
 	if r.dataplane == nil || !r.dataplane.HasDataPlane(appID) {
 		return false
@@ -415,6 +454,10 @@ func mapWriteError(err error) error {
 	switch {
 	case errors.Is(err, dataplane.ErrReadOnlyMode):
 		return fmt.Errorf("%w: %w", ErrReadOnlyMode, err)
+	case errors.Is(err, dataplane.ErrWorkflowNotFound):
+		return fmt.Errorf("%w: %w", ErrWorkflowNotFound, err)
+	case errors.Is(err, dataplane.ErrWorkflowConflict):
+		return fmt.Errorf("%w: %w", ErrWorkflowConflict, err)
 	case errors.Is(err, dataplane.ErrUnsupportedSchema),
 		errors.Is(err, dataplane.ErrUnsupportedSharding),
 		errors.Is(err, dataplane.ErrUnverifiedArchiveState):

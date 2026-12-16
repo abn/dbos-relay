@@ -157,6 +157,14 @@ func (c *shardedResultClient) Send(context.Context, dataplane.SendWorkflowMessag
 	return c.err
 }
 
+func (c *shardedResultClient) SetWorkflowAttributes(context.Context, dataplane.SetWorkflowAttributesInput) error {
+	return c.err
+}
+
+func (c *shardedResultClient) RewindWorkflows(context.Context, dataplane.RewindWorkflowsInput) error {
+	return c.err
+}
+
 func (c *shardedResultClient) Recover(context.Context, []string, string) ([]string, error) {
 	return nil, c.err
 }

@@ -178,11 +178,11 @@ store the database URL in Relay.
 Direct mode keeps some operations on the executor path. Workflow event,
 notification, and stream listings, export, and import return `503 Service
 Unavailable` when no executor is connected. A single workflow event can be read
-by key through the Relay event lookup. Enqueue and send are Relay extensions,
-and send is the operator path for unblocking a workflow that waits on Recv. Set
-event stays application-owned because the MIT Go client exposes it only to a
-running workflow, so a workflow that already depends on set-event needs an
-application change to Send and Recv. Metrics and retention are served from the
+by key through the Relay event lookup. Enqueue, send, workflow attribute
+updates, and bulk rewind are Relay extensions, and send is the operator path
+for unblocking a workflow that waits on Recv. Set event stays application-owned
+because the MIT Go client exposes it only to a running workflow, so a workflow
+that already depends on set-event needs an application change to Send and Recv. Metrics and retention are served from the
 system database. Payloads are read in their stored format; applications that
 need cross-language payloads should use portable JSON. The full list is in
 [Direct mode](direct.md).
@@ -255,7 +255,7 @@ aggregate queries, and falls back to the database otherwise; it still needs a
 | --- | --- |
 | Attached | All operations go through the executor connection. |
 | Hybrid | Executor first, except fleet-wide aggregate queries (workflow and step aggregates), which use the database first; database fallback for operations the database supports. |
-| Direct | Database for workflow queries, steps, aggregates, cancel, resume, fork, rewind, delete, schedules, queues, application versions, recovery, enqueue, send, event lookup by key, metrics, and retention. Events, notifications, and streams listings, export, and import need an executor and return `503` without one. |
+| Direct | Database for workflow queries, steps, aggregates, cancel, resume, fork, rewind, delete, schedules, queues, application versions, recovery, enqueue, send, workflow attribute updates, bulk rewind, event lookup by key, metrics, and retention. Events, notifications, and streams listings, export, and import need an executor and return `503` without one. |
 
 **Is there a Kubernetes operator?**
 
@@ -270,13 +270,16 @@ recovery to a surviving executor after the killed executor is marked dead, and
 the workflow completes exactly once. Other Java operations remain in Attached
 mode.
 
-**What about enqueue, send, and set-event?**
+**What about enqueue, send, attribute updates, bulk rewind, and set-event?**
 
-Enqueue and send are Relay extension endpoints. They use the Direct data plane
-and DBOS portable JSON. Set-event remains application-owned: the MIT Go client
-exposes it only to a running workflow. For new workflows that may need an
-operator to unblock them, use Send and Recv. A workflow that already depends on
-set-event needs an application change; Relay does not write keyed events.
+Enqueue, send, workflow attribute updates, and bulk rewind are Relay extension
+endpoints. They use the application database in Direct and Hybrid mode and DBOS
+portable JSON where a payload is involved. Attached refuses them with `501 Not
+Implemented`, and a read-only connection returns `403 Forbidden` for the writes.
+Set-event remains application-owned: the MIT Go client exposes it only to a
+running workflow. For new workflows that may need an operator to unblock them,
+use Send and Recv. A workflow that already depends on set-event needs an
+application change; Relay does not write keyed events.
 
 **How do schedules move?**
 

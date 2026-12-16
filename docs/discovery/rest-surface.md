@@ -138,11 +138,21 @@ Direct behaviour is in [Direct mode](../usage/direct.md).
 | `GET` | `/v2/users/me` | `getCurrentUser` | Relay store | Yes | N/A |
 
 Relay serves additional routes of its own that are not operations in the
-vendored document: workflow enqueue, workflow send, and keyed workflow event
-lookup on the Direct and Hybrid data plane, plus operational routes for the
-organisation listing, the needs-attention summary, lifecycle event streams over
-server-sent events, and the Prometheus `/v1/metrics` endpoint. The three
-workflow extensions are described in [Relay API
+vendored document. The workflow extensions are:
+
+- `POST /v2/orgs/{orgName}/apps/{appName}/workflows/enqueue`
+- `POST /v2/orgs/{orgName}/apps/{appName}/workflows/{workflowId}/send`
+- `GET /v2/orgs/{orgName}/apps/{appName}/workflows/{workflowId}/event?key=`
+- `PUT /v2/orgs/{orgName}/apps/{appName}/workflows/{workflowId}/attributes`
+- `POST /v2/orgs/{orgName}/apps/{appName}/workflows/bulk-rewind`
+
+The workflow extensions use the Direct and Hybrid data plane. Attached returns
+`501 Not Implemented`, and a read-only Direct connection returns `403
+Forbidden` for the writes (enqueue, send, attribute update, and bulk rewind).
+Relay also serves operational routes of its own: the organisation listing, the
+needs-attention summary, lifecycle event streams over server-sent events, and
+the Prometheus `/v1/metrics` endpoint. The five workflow extensions are
+described in [Relay API
 contract](../design/relay-api-contract.md#relay-extensions) and [Direct
 mode](../usage/direct.md). They are absent from the table above because it
 inventories the vendored document, not Relay's whole API.

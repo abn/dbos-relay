@@ -16,12 +16,14 @@ import (
 )
 
 type mockClient struct {
-	onDispatch func(ctx context.Context, msg protocol.Message) (protocol.Message, error)
-	onGetEvent func(ctx context.Context, workflowID, key string) (dataplane.WorkflowEvent, error)
-	onEnqueue  func(ctx context.Context, input dataplane.EnqueueWorkflowInput) (dataplane.EnqueueWorkflowResult, error)
-	onSend     func(ctx context.Context, input dataplane.SendWorkflowMessageInput) error
-	onRecover  func(ctx context.Context, executorIDs []string, appVersion string) ([]string, error)
-	closed     bool
+	onDispatch    func(ctx context.Context, msg protocol.Message) (protocol.Message, error)
+	onGetEvent    func(ctx context.Context, workflowID, key string) (dataplane.WorkflowEvent, error)
+	onEnqueue     func(ctx context.Context, input dataplane.EnqueueWorkflowInput) (dataplane.EnqueueWorkflowResult, error)
+	onSend        func(ctx context.Context, input dataplane.SendWorkflowMessageInput) error
+	onSetAttr     func(ctx context.Context, input dataplane.SetWorkflowAttributesInput) error
+	onRewindBatch func(ctx context.Context, input dataplane.RewindWorkflowsInput) error
+	onRecover     func(ctx context.Context, executorIDs []string, appVersion string) ([]string, error)
+	closed        bool
 }
 
 func (m *mockClient) Dispatch(ctx context.Context, msg protocol.Message) (protocol.Message, error) {
@@ -50,6 +52,20 @@ func (m *mockClient) Send(ctx context.Context, input dataplane.SendWorkflowMessa
 		return m.onSend(ctx, input)
 	}
 	return nil
+}
+
+func (m *mockClient) SetWorkflowAttributes(ctx context.Context, input dataplane.SetWorkflowAttributesInput) error {
+	if m.onSetAttr != nil {
+		return m.onSetAttr(ctx, input)
+	}
+	return errors.New("unexpected call to SetWorkflowAttributes")
+}
+
+func (m *mockClient) RewindWorkflows(ctx context.Context, input dataplane.RewindWorkflowsInput) error {
+	if m.onRewindBatch != nil {
+		return m.onRewindBatch(ctx, input)
+	}
+	return errors.New("unexpected call to RewindWorkflows")
 }
 
 func (m *mockClient) Recover(ctx context.Context, executorIDs []string, appVersion string) ([]string, error) {
@@ -616,6 +632,24 @@ func TestManager_SchemaGuardPrecedesReadOnlyGate(t *testing.T) {
 			},
 		},
 		{
+			name: "set attributes",
+			run: func(ctx context.Context, mgr *dataplane.DefaultManager) error {
+				return mgr.SetWorkflowAttributes(ctx, appID, dataplane.SetWorkflowAttributesInput{
+					WorkflowID: "wf-1",
+					Attributes: map[string]any{"x": 1},
+				})
+			},
+		},
+		{
+			name: "bulk rewind",
+			run: func(ctx context.Context, mgr *dataplane.DefaultManager) error {
+				return mgr.RewindWorkflows(ctx, appID, dataplane.RewindWorkflowsInput{
+					WorkflowIDs: []string{"wf-1"},
+					StartSteps:  []int{0},
+				})
+			},
+		},
+		{
 			name: "recover",
 			run: func(ctx context.Context, mgr *dataplane.DefaultManager) error {
 				_, err := mgr.Recover(ctx, appID, []string{"exec-1"}, "v1")
@@ -743,7 +777,7 @@ func TestManager_IntegrationDefaultsAndRecovery(t *testing.T) {
 
 func TestManager_WriteOperationsRequireReadWrite(t *testing.T) {
 	appID := pgtype.UUID{Bytes: [16]byte{30, 1, 1}, Valid: true}
-	var enqueueCalls, sendCalls int
+	var enqueueCalls, sendCalls, attributeCalls, rewindCalls int
 	mock := &mockClient{
 		onEnqueue: func(ctx context.Context, input dataplane.EnqueueWorkflowInput) (dataplane.EnqueueWorkflowResult, error) {
 			enqueueCalls++
@@ -756,6 +790,20 @@ func TestManager_WriteOperationsRequireReadWrite(t *testing.T) {
 			sendCalls++
 			if string(input.Payload) != `["ready",true]` {
 				t.Fatalf("expected payload to be preserved, got %s", input.Payload)
+			}
+			return nil
+		},
+		onSetAttr: func(ctx context.Context, input dataplane.SetWorkflowAttributesInput) error {
+			attributeCalls++
+			if input.WorkflowID != "wf-1" || !input.Merge {
+				t.Fatalf("unexpected attribute input: %+v", input)
+			}
+			return nil
+		},
+		onRewindBatch: func(ctx context.Context, input dataplane.RewindWorkflowsInput) error {
+			rewindCalls++
+			if len(input.WorkflowIDs) != 1 || input.StartSteps[0] != 2 {
+				t.Fatalf("unexpected rewind input: %+v", input)
 			}
 			return nil
 		},
@@ -789,6 +837,21 @@ func TestManager_WriteOperationsRequireReadWrite(t *testing.T) {
 	if err := mgr.Send(context.Background(), appID, sendInput); !errors.Is(err, dataplane.ErrReadOnlyMode) {
 		t.Fatalf("expected read-only send to fail, got %v", err)
 	}
+	attributeInput := dataplane.SetWorkflowAttributesInput{
+		WorkflowID: "wf-1",
+		Attributes: map[string]any{"team": "payments"},
+		Merge:      true,
+	}
+	if err := mgr.SetWorkflowAttributes(context.Background(), appID, attributeInput); !errors.Is(err, dataplane.ErrReadOnlyMode) {
+		t.Fatalf("expected read-only attributes to fail, got %v", err)
+	}
+	rewindInput := dataplane.RewindWorkflowsInput{
+		WorkflowIDs: []string{"wf-1"},
+		StartSteps:  []int{2},
+	}
+	if err := mgr.RewindWorkflows(context.Background(), appID, rewindInput); !errors.Is(err, dataplane.ErrReadOnlyMode) {
+		t.Fatalf("expected read-only bulk rewind to fail, got %v", err)
+	}
 	// Import is a mutation even though the database path cannot execute it:
 	// the read-only gate rejects it before any executor fallback.
 	if _, err := mgr.Dispatch(context.Background(), appID, &protocol.ImportWorkflowRequest{
@@ -796,8 +859,8 @@ func TestManager_WriteOperationsRequireReadWrite(t *testing.T) {
 	}); !errors.Is(err, dataplane.ErrReadOnlyMode) {
 		t.Fatalf("expected read-only import to fail, got %v", err)
 	}
-	if enqueueCalls != 0 || sendCalls != 0 {
-		t.Fatalf("read-only writes reached the client: enqueue=%d send=%d", enqueueCalls, sendCalls)
+	if enqueueCalls != 0 || sendCalls != 0 || attributeCalls != 0 || rewindCalls != 0 {
+		t.Fatalf("read-only writes reached the client: enqueue=%d send=%d attributes=%d rewind=%d", enqueueCalls, sendCalls, attributeCalls, rewindCalls)
 	}
 
 	if err := mgr.RegisterApp(dataplane.AppConfig{
@@ -818,8 +881,14 @@ func TestManager_WriteOperationsRequireReadWrite(t *testing.T) {
 	if err := mgr.Send(context.Background(), appID, sendInput); err != nil {
 		t.Fatalf("read-write send failed: %v", err)
 	}
-	if enqueueCalls != 1 || sendCalls != 1 {
-		t.Fatalf("expected one write each, got enqueue=%d send=%d", enqueueCalls, sendCalls)
+	if err := mgr.SetWorkflowAttributes(context.Background(), appID, attributeInput); err != nil {
+		t.Fatalf("read-write attributes failed: %v", err)
+	}
+	if err := mgr.RewindWorkflows(context.Background(), appID, rewindInput); err != nil {
+		t.Fatalf("read-write bulk rewind failed: %v", err)
+	}
+	if enqueueCalls != 1 || sendCalls != 1 || attributeCalls != 1 || rewindCalls != 1 {
+		t.Fatalf("expected one write each, got enqueue=%d send=%d attributes=%d rewind=%d", enqueueCalls, sendCalls, attributeCalls, rewindCalls)
 	}
 }
 

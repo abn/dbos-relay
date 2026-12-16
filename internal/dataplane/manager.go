@@ -337,6 +337,51 @@ func (m *DefaultManager) Send(ctx context.Context, appID pgtype.UUID, input Send
 	return client.Send(dispatchCtx, input)
 }
 
+// SetWorkflowAttributes updates one workflow's attributes through the
+// application's data plane. It is a mutation and therefore requires read-write
+// mode.
+func (m *DefaultManager) SetWorkflowAttributes(ctx context.Context, appID pgtype.UUID, input SetWorkflowAttributesInput) error {
+	client, cfg, err := m.getOrInitClient(appID)
+	if err != nil {
+		return err
+	}
+	if err := checkSchemaEligibility(client, "workflow attributes"); err != nil {
+		return err
+	}
+	if cfg.Mode != ModeReadWrite {
+		return ErrReadOnlyMode
+	}
+	dispatchCtx := ctx
+	if cfg.StatementTimeout > 0 {
+		var cancel context.CancelFunc
+		dispatchCtx, cancel = context.WithTimeout(ctx, cfg.StatementTimeout)
+		defer cancel()
+	}
+	return client.SetWorkflowAttributes(dispatchCtx, input)
+}
+
+// RewindWorkflows rewinds a batch of workflows through the application's data
+// plane. It is a mutation and therefore requires read-write mode.
+func (m *DefaultManager) RewindWorkflows(ctx context.Context, appID pgtype.UUID, input RewindWorkflowsInput) error {
+	client, cfg, err := m.getOrInitClient(appID)
+	if err != nil {
+		return err
+	}
+	if err := checkSchemaEligibility(client, "bulk rewind"); err != nil {
+		return err
+	}
+	if cfg.Mode != ModeReadWrite {
+		return ErrReadOnlyMode
+	}
+	dispatchCtx := ctx
+	if cfg.StatementTimeout > 0 {
+		var cancel context.CancelFunc
+		dispatchCtx, cancel = context.WithTimeout(ctx, cfg.StatementTimeout)
+		defer cancel()
+	}
+	return client.RewindWorkflows(dispatchCtx, input)
+}
+
 // Recover re-enqueues the pending workflows of dead executors through the
 // application's system database. It is a mutation and therefore requires the
 // application to be configured in read-write mode.

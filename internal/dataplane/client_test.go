@@ -3,6 +3,7 @@ package dataplane
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"reflect"
 	"strconv"
 	"strings"
@@ -282,5 +283,79 @@ func TestWriteInputValidation(t *testing.T) {
 	}
 	if err := (SendWorkflowMessageInput{DestinationID: "wf-1", Payload: []byte(`not-json`)}).Validate(); err == nil {
 		t.Fatal("expected invalid JSON payload to fail")
+	}
+}
+
+func TestWorkflowExtensionInputValidation(t *testing.T) {
+	if err := (SetWorkflowAttributesInput{WorkflowID: "wf-1", Attributes: map[string]any{"team": "payments"}}).Validate(); err != nil {
+		t.Fatalf("expected valid replace input, got %v", err)
+	}
+	if err := (SetWorkflowAttributesInput{WorkflowID: "wf-1", Merge: true, Attributes: map[string]any{}}).Validate(); err != nil {
+		t.Fatalf("expected valid merge input, got %v", err)
+	}
+	if err := (SetWorkflowAttributesInput{WorkflowID: "", Attributes: map[string]any{}}).Validate(); err == nil {
+		t.Fatal("expected missing workflow ID to fail")
+	}
+	if err := (SetWorkflowAttributesInput{WorkflowID: "wf-1", Merge: true}).Validate(); err == nil {
+		t.Fatal("expected merge with nil attributes to fail")
+	}
+	if err := (SetWorkflowAttributesInput{WorkflowID: "wf-1", Attributes: map[string]any{"id": json.Number("9007199254740993")}}).Validate(); err != nil {
+		t.Fatalf("expected a large JSON number to validate, got %v", err)
+	}
+	if err := (SetWorkflowAttributesInput{WorkflowID: "wf-1", Attributes: map[string]any{"bad": make(chan int)}}).Validate(); err == nil {
+		t.Fatal("expected non-JSON attributes to fail")
+	}
+	if err := (SetWorkflowAttributesInput{WorkflowID: "wf-1", Attributes: map[string]any{"bad": func() {}}}).Validate(); err == nil {
+		t.Fatal("expected a function attribute to fail")
+	}
+
+	valid := RewindWorkflowsInput{WorkflowIDs: []string{"wf-1", "wf-2"}, StartSteps: []int{0, 3}}
+	if err := valid.Validate(); err != nil {
+		t.Fatalf("expected valid rewind input, got %v", err)
+	}
+	invalid := []RewindWorkflowsInput{
+		{StartSteps: []int{}},
+		{WorkflowIDs: []string{"wf-1"}},
+		{WorkflowIDs: []string{"wf-1"}, StartSteps: []int{0, 1}},
+		{WorkflowIDs: []string{"wf-1", "wf-1"}, StartSteps: []int{0, 0}},
+		{WorkflowIDs: []string{"wf-1", "  "}, StartSteps: []int{0, 0}},
+		{WorkflowIDs: []string{"wf-1"}, StartSteps: []int{-1}},
+	}
+	for idx, input := range invalid {
+		if err := input.Validate(); err == nil {
+			t.Errorf("expected invalid rewind input %d to fail: %+v", idx, input)
+		}
+	}
+}
+
+func TestClassifyWorkflowMutationError(t *testing.T) {
+	activeRefusal := errors.New("cannot rewind workflow wf-1 while it is ENQUEUED: only a workflow in a terminal state can be rewound, so cancel it first")
+	tests := []struct {
+		name string
+		err  error
+		want error
+	}{
+		{name: "missing workflow", err: dbos.ErrNonExistentWorkflow, want: ErrWorkflowNotFound},
+		{name: "wrapped missing workflow", err: fmt.Errorf("batch: %w", dbos.ErrNonExistentWorkflow), want: ErrWorkflowNotFound},
+		{name: "invalid option", err: dbos.ErrInvalidOption, want: ErrWorkflowConflict},
+		{name: "unexpected workflow", err: dbos.ErrUnexpectedWorkflow, want: ErrWorkflowConflict},
+		{name: "conflicting ID", err: dbos.ErrConflictingWorkflowID, want: ErrWorkflowConflict},
+		{name: "active rewind refusal", err: activeRefusal, want: ErrWorkflowConflict},
+		{name: "unrelated rewind text", err: errors.New("cannot rewind workflow wf-1: unknown failure"), want: nil},
+		{name: "availability failure", err: errors.New("connection refused"), want: nil},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := classifyWorkflowMutationError(tc.err)
+			if tc.want == nil {
+				if errors.Is(got, ErrWorkflowNotFound) || errors.Is(got, ErrWorkflowConflict) {
+					t.Fatalf("expected no workflow sentinel, got %v", got)
+				}
+				return
+			}
+			if !errors.Is(got, tc.want) {
+				t.Fatalf("expected %v, got %v", tc.want, got)
+			}
+		})
 	}
 }

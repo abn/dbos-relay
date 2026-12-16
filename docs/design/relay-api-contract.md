@@ -96,13 +96,25 @@ document:
 | Enqueue workflow | `POST /v2/orgs/{orgName}/apps/{appName}/workflows/enqueue` | Direct and Hybrid data plane. Writes a workflow row with DBOS portable JSON and returns `201 Created` with the workflow ID and a `Location` header. |
 | Send message | `POST /v2/orgs/{orgName}/apps/{appName}/workflows/{workflowId}/send` | Direct and Hybrid data plane. Writes a message row with portable JSON and returns `204 No Content`. |
 | Keyed event lookup | `GET /v2/orgs/{orgName}/apps/{appName}/workflows/{workflowId}/event?key=` | Direct and Hybrid data plane read. Returns the decoded value, `404` for an unknown key, and `400` for a missing key. |
+| Update workflow attributes | `PUT /v2/orgs/{orgName}/apps/{appName}/workflows/{workflowId}/attributes` | Direct and Hybrid data plane. Replaces the stored attributes by default, clears them with `null` or `{}`, and shallow-merges with `"merge": true`. Returns `204 No Content`; audited as `workflow.attributes`. |
+| Bulk rewind workflows | `POST /v2/orgs/{orgName}/apps/{appName}/workflows/bulk-rewind` | Direct and Hybrid data plane. All-or-nothing rewind of terminal workflows, with `startStep` defaulting to `0` for every workflow and optional version, queue, and partition overrides. Returns `204 No Content`; audited as `workflow.bulk_rewind`. |
 
 They follow the application integration mode. Direct and Hybrid use the
 database; Attached returns `501 Not Implemented`. A read-only Direct connection
-returns `403 Forbidden` for enqueue and send, and Relay does not retry the write
-over an executor socket. Set event is application-owned and has no Relay
-endpoint. The full behaviour, payloads, and error cases are in [Direct
-mode](../usage/direct.md).
+returns `403 Forbidden` for every extension write (enqueue, send, attribute
+update, and bulk rewind), and Relay does not retry the write over an executor
+socket. The schema guard and sharding refusal apply to the extension writes as
+they do to other mutations. A workflow that does not exist returns `404 Not
+Found`, and a workflow whose state refuses the change returns `409 Conflict`.
+Bulk rewind runs on the SDK's uncancellable context
+(`dbos-inc/dbos-transact-golang` v1.11.0, `dbos/enterprise.go:342-343`), so
+request cancellation or Relay's context deadline does not interrupt an
+in-flight rewind and no context-timeout `504` is guaranteed for it. The
+PostgreSQL server-side `statement_timeout` can still abort a rewind statement,
+which returns `503 Service Unavailable` through the default write error path.
+Attribute updates honor the context deadline and map it to `504 Gateway
+Timeout`. Set event is application-owned and has no Relay endpoint. The full
+behaviour, payloads, and error cases are in [Direct mode](../usage/direct.md).
 
 Relay also serves operational routes that are not Conductor operations:
 `GET /v2/orgs`, the needs-attention summary, lifecycle event streams over

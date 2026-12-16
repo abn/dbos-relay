@@ -49,8 +49,8 @@ manifest.
   (`app_name`). Relay scopes the client to that name, so a mismatch hides the
   application's rows from Direct mode.
 - Read-only access by default. Enable read-write only when the operator needs
-  lifecycle mutations, schedule changes, enqueue, send, retention execution, or
-  recovery.
+  lifecycle mutations, schedule changes, enqueue, send, workflow attribute
+  updates, bulk rewind, retention execution, or recovery.
 - For automatic recovery, a liveness signal from `relay probe`. An
   operator-provided signal is planned but has no published contract yet; do not
   plan on it. Without a signal, Direct mode observes and controls but does not
@@ -118,8 +118,8 @@ published contract yet; do not design a migration around it.
 
 Direct mode serves the following operations from the application system
 database. Relay extension endpoints add enqueue and send with DBOS portable
-JSON, plus keyed event lookup; they are not part of the vendored Conductor
-OpenAPI.
+JSON, keyed event lookup, workflow attribute updates, and bulk rewind; they are
+not part of the vendored Conductor OpenAPI.
 
 | Operation | Database path |
 | --- | --- |
@@ -128,6 +128,7 @@ OpenAPI.
 | Schedules, queues, application versions, recovery | Official client operations |
 | Enqueue and send | Official client writes with DBOS portable JSON |
 | Workflow event lookup by key | Official client reads by key |
+| Workflow attributes and bulk rewind | Official client mutations; both extensions require read-write mode |
 | Metrics | Workflow and step counts grouped by name over the requested window |
 | Retention execution | Deletes terminal workflow history in batches and cancels work that outlived the global timeout |
 
@@ -243,11 +244,11 @@ back.
 
 ## Relay extension endpoints
 
-Enqueue and send are Relay extensions. The vendored Conductor OpenAPI defines no
-operation for either, so Relay adds two routes of its own rather than presenting
-them as Conductor contract operations. They use the same authentication,
-application scoping, read-write gate, and problem-details errors as the rest of
-the API.
+Enqueue, send, keyed event lookup, workflow attribute updates, and bulk rewind
+are Relay extensions. The vendored Conductor OpenAPI defines no operation for
+them, so Relay adds routes of its own rather than presenting them as Conductor
+contract operations. They use the same authentication, application scoping,
+read-write gate, and problem-details errors as the rest of the API.
 
 `POST /v2/orgs/{orgName}/apps/{appName}/workflows/enqueue` writes a workflow
 row to the application system database and returns `201 Created` with the new
@@ -298,11 +299,81 @@ or missing `key` returns `400 Bad Request`. A stored value in a serializer the
 client cannot decode returns `503 Service Unavailable`. The lookup is a read,
 so a read-only Direct connection serves it.
 
+`PUT /v2/orgs/{orgName}/apps/{appName}/workflows/{workflowId}/attributes`
+updates one workflow's custom attributes and returns `204 No Content`:
+
+```json
+{
+  "attributes": {"team": "payments", "tier": 2},
+  "merge": false
+}
+```
+
+`attributes` is a JSON object or `null`. By default the object replaces the
+stored attributes, and `null` or an empty object clears them. With
+`"merge": true` Relay shallow-merges the top-level keys instead: matching keys
+are overwritten, other keys are kept, and a `null` value is stored as JSON
+null. A merge with `null` or missing `attributes` is rejected with
+`400 Bad Request`, as are an empty body, unknown fields, malformed JSON, and
+attributes that are not an object.
+
+`POST /v2/orgs/{orgName}/apps/{appName}/workflows/bulk-rewind` rewinds a batch
+of workflows and returns `204 No Content`:
+
+```json
+{
+  "workflowIds": ["wf-1", "wf-2"],
+  "startStep": 0,
+  "appVersion": "v2",
+  "queueName": "orders-q",
+  "queuePartitionKey": "tenant-a"
+}
+```
+
+`workflowIds` is required and must be non-empty, unique, and free of blank IDs.
+`startStep` is an optional non-negative integer that defaults to `0` and applies
+to every workflow in the batch. `appVersion`, `queueName`, and
+`queuePartitionKey` are optional; an absent value keeps each workflow's stored
+version, queue, or partition key. All fields are validated before any workflow
+changes, and the batch is all or nothing: a missing or active workflow refuses
+the whole batch. Only terminal workflows can be rewound, so cancel an active one
+first. A batch rewind is not a delete, so `allow_unverified_delete` does not
+apply to it.
+
+The attribute update is grounded in the public MIT Go client
+`dbos.SetWorkflowAttributes` with `dbos.WithMergeAttributes` (`dbos/workflow.go`).
+Bulk rewind uses the client's exported internals seam,
+`internals.Runtime.RewindWorkflows(internals.RewindWorkflowsInput)`
+(`dbos/internals/internals.go`), backed by
+`dbos/internal/sysdb/system_database.go` `RewindWorkflows`.
+
+Source: `dbos-inc/dbos-transact-golang`, tag `v1.11.0`, commit
+`a3d4f8cbcf057b0bc3171aa51539725c8bdc0583`, confirmed 2026-12-16.
+
 The routes follow the application integration mode. Direct and Hybrid use the
 database. Attached refuses with `501 Not Implemented`. A read-only Direct
-connection fails closed for enqueue and send with `403 Forbidden`, and Relay
-does not retry the write over an executor socket. A missing data-plane
-connection also returns `501`.
+connection fails closed for enqueue, send, attribute updates, and bulk rewind
+with `403 Forbidden`, and Relay does not retry the write over an executor
+socket. A missing data-plane connection also returns `501`.
+
+Both extension writes are audited: attribute updates record the `workflow`
+target, and bulk rewind records the operation with the batch's workflow IDs.
+Invalid or malformed requests also record a failure entry. Validation failures
+return `400 Bad Request`. A workflow that does not exist returns `404 Not Found`.
+A workflow whose state refuses the change returns `409 Conflict`, as do a
+schema outside the supported window and a sharded database. An unreachable data
+plane returns `503 Service Unavailable`.
+
+Attribute updates honor the Go context deadline, so Relay's data-plane
+statement timeout maps to `504 Gateway Timeout` for them. The SDK runs bulk
+rewind on an uncancellable context (`dbos/enterprise.go:342-343`; `WithoutCancel`
+is defined in `dbos/dbos.go`), so request cancellation or Relay's context
+deadline does not interrupt an in-flight bulk rewind and Relay does not
+guarantee a context-timeout `504` for it. The `statement_timeout_secs` value is
+also injected into the PostgreSQL connection URL, so PostgreSQL's server-side
+`statement_timeout` can still abort a rewind statement; that database error
+takes the default write error path and returns `503 Service Unavailable`, not
+`504`.
 
 Set event is application-owned. The MIT Go client exposes `SetEvent` only to a
 running workflow, and the exported `dbos/internals` seam does not export the
@@ -335,9 +406,10 @@ version from the client's diagnostic log. A read-only connection fails closed;
 Relay does not retry a mutation over an executor socket to bypass it. A schema
 newer than the supported generation (142) also fails closed for mutations: the
 client tolerates the schema for reads, but Relay rejects cancel, resume, fork,
-rewind, delete, schedule changes, enqueue, send, latest-version changes, and
-retention with HTTP 409 Conflict. The retention and latest-version handlers
-propagate the refusal and do not persist control-plane settings. Liveness
+rewind, delete, schedule changes, enqueue, send, attribute updates, bulk
+rewind, latest-version changes, and retention with HTTP 409 Conflict. The
+retention and latest-version handlers propagate the refusal and do not persist
+control-plane settings. Liveness
 recovery also fails closed for unsupported schemas and does not fall back to
 executor recovery. The probe endpoint is accepted only for applications
 configured with `integration: direct`.
